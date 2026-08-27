@@ -45,6 +45,67 @@ function StatusPopover({ value, style, onChange, onClose, anchorRect }) {
   );
 }
 
+// Detail popover shown after the mouse rests on a row for HOVER_PEEK_DELAY ms.
+const HOVER_PEEK_DELAY = 1000;
+
+function ItemPeek({ item, statusStyle, anchor }) {
+  const ref = useRef(null);
+  const [pos, setPos] = useState({ left: anchor.x, top: anchor.y, below: true });
+
+  useEffect(() => {
+    const el = ref.current; if (!el) return;
+    const r = el.getBoundingClientRect();
+    const pad = 12, gap = 14;
+    let left = anchor.x + gap, top = anchor.y + gap, below = true;
+    if (left + r.width > window.innerWidth - pad) left = Math.max(pad, anchor.x - r.width - gap);
+    if (top + r.height > window.innerHeight - pad) {
+      top = Math.max(pad, anchor.y - r.height - gap); below = false;
+    }
+    setPos({ left, top, below });
+  }, [anchor.x, anchor.y, item]);
+
+  const status  = STATUS_BY_KEY[item.status];
+  const overdue = isOverdue(item);
+  const kids    = item.children?.length || 0;
+  const doneKids = (item.children || []).filter(c => c.status === "done").length;
+  const progress = shouldShowProgress(item) ? progressFor(item) : null;
+  const bodyHtml = item.body ? MarkdownUtils.toHtml(item.body) : "";
+
+  return (
+    <div ref={ref} className={`peek ${pos.below ? "" : "peek-above"}`} style={{ left: pos.left, top: pos.top }} role="tooltip">
+      <div className="peek-head">
+        <span className={`pri pri-${item.priority}`}>{item.priority === "P0" && <span className="p0-dot"/>}{item.priority}</span>
+        <span className="peek-title">{item.title}</span>
+      </div>
+      <dl className="peek-meta">
+        <dt>Status</dt>
+        <dd><span className="peek-status"><StatusIcon status={item.status} style={statusStyle} size={13}/> {status.label}</span></dd>
+        {item.due && (<>
+          <dt>Due</dt>
+          <dd className={overdue ? "overdue" : ""}>{item.due} <span className="muted">({dueRelative(item)})</span></dd>
+        </>)}
+        {progress !== null && (<>
+          <dt>Progress</dt>
+          <dd><span className="peek-bar"><span style={{ width: `${progress}%` }}/></span> {progress}%</dd>
+        </>)}
+        {kids > 0 && (<>
+          <dt>Sub-items</dt>
+          <dd>{doneKids} / {kids} done</dd>
+        </>)}
+        {item.tags?.length > 0 && (<>
+          <dt>Tags</dt>
+          <dd className="tags">{item.tags.map(t => <span key={t} className="tag">#{t}</span>)}</dd>
+        </>)}
+        {item.reason && (<>
+          <dt>{item.status === "blocked" ? "Blocked by" : "Reason"}</dt>
+          <dd>{item.reason}</dd>
+        </>)}
+      </dl>
+      {bodyHtml && <div className="peek-body rte-editor" dangerouslySetInnerHTML={{ __html: bodyHtml }}/>}
+    </div>
+  );
+}
+
 // Single tree row
 function ItemRow({ item, depth, expanded, hasChildren, statusStyle,
   onToggle, onSetStatus, onAddChild, onDelete, onEdit, onSetPriority,
@@ -53,6 +114,20 @@ function ItemRow({ item, depth, expanded, hasChildren, statusStyle,
   dimmed, query, dropTarget }) {
   const [statusOpen, setStatusOpen] = useState(false);
   const [priOpen, setPriOpen] = useState(false);
+  const [peek, setPeek] = useState(null); // { x, y } once the mouse has rested for HOVER_PEEK_DELAY
+  const peekTimer = useRef(null);
+
+  const clearPeek = () => { clearTimeout(peekTimer.current); peekTimer.current = null; setPeek(null); };
+  const onRowMouseMove = (e) => {
+    // Any movement resets the idle timer; the popover appears only once the mouse rests.
+    if (statusOpen || priOpen) return;
+    const { clientX: x, clientY: y } = e;
+    clearTimeout(peekTimer.current);
+    setPeek(null);
+    peekTimer.current = setTimeout(() => setPeek({ x, y }), HOVER_PEEK_DELAY);
+  };
+  useEffect(() => () => clearTimeout(peekTimer.current), []);
+  useEffect(() => { if (statusOpen || priOpen) clearPeek(); }, [statusOpen, priOpen]);
 
   const overdue = isOverdue(item);
   const isP0 = item.priority === "P0" && item.status !== "done" && item.status !== "cancelled";
@@ -76,7 +151,12 @@ function ItemRow({ item, depth, expanded, hasChildren, statusStyle,
       onDragStart={(e) => onDragStart?.(e, item)}
       onDragOver={(e) => onDragOver?.(e, item)}
       onDrop={(e) => onDrop?.(e, item)}
+      onMouseMove={onRowMouseMove}
+      onMouseLeave={clearPeek}
+      onMouseDown={clearPeek}
+      onDragStartCapture={clearPeek}
     >
+      {peek && ReactDOM.createPortal(<ItemPeek item={item} statusStyle={statusStyle} anchor={peek}/>, document.body)}
       <span className="row-rail" style={{ width: depth * 18 }}/>
 
       <button

@@ -53,3 +53,4 @@ backlog.md
 backups/
 design/
 stats.jsonl
+!testdata/backlog.md

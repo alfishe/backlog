@@ -1413,6 +1413,45 @@ input { font: inherit; color: inherit; }
 .rte-readonly:empty::before { content: 'No details'; color: var(--ink-3); }
 .tag-list-readonly { display: flex; flex-wrap: wrap; gap: 6px; }
 
+/* ---------- Hover peek (row detail popover) ---------- */
+.peek {
+  position: fixed; z-index: 60;
+  width: 360px; max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px); overflow-y: auto;
+  padding: 12px 14px;
+  background: var(--paper); border: 1px solid var(--rule);
+  border-radius: var(--radius-lg); box-shadow: var(--shadow-pop);
+  font-size: 13px; color: var(--ink);
+  pointer-events: none;
+  animation: peek-in 0.12s ease-out;
+}
+@keyframes peek-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+.peek-above { animation-name: peek-in-above; }
+@keyframes peek-in-above { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: none; } }
+.peek-head { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 8px; }
+.peek-head .pri { flex-shrink: 0; margin-top: 1px; }
+.peek-title { font-weight: 600; font-size: 14px; line-height: 1.35; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.peek-meta {
+  display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px;
+  margin: 0; font-size: 12.5px;
+}
+.peek-meta dt { color: var(--ink-3); font-weight: 500; }
+.peek-meta dd { margin: 0; color: var(--ink-2); overflow-wrap: anywhere; }
+.peek-meta dd.overdue { color: var(--danger, oklch(0.55 0.18 25)); font-weight: 500; }
+.peek-meta dd.tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.peek-status { display: inline-flex; align-items: center; gap: 5px; }
+.peek-bar {
+  display: inline-block; vertical-align: middle; width: 90px; height: 6px; margin-right: 4px;
+  background: var(--bg-2); border-radius: 3px; overflow: hidden;
+}
+.peek-bar > span { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+.peek-body {
+  margin-top: 10px; padding: 10px 0 0; border-top: 1px solid var(--rule-2);
+  min-height: 0; max-height: 260px; overflow: hidden; font-size: 12.5px; color: var(--ink-2);
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent);
+          mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent);
+}
+
 </style>
 </head>
 <body>
@@ -2493,6 +2532,40 @@ const Icon = ({
       rx: "1.5"
     }), /*#__PURE__*/React.createElement("path", {
       d: "M13 17H4a1 1 0 0 1-1-1V6"
+    })),
+    sun: /*#__PURE__*/React.createElement("g", {
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth: "1.5",
+      strokeLinecap: "round"
+    }, /*#__PURE__*/React.createElement("circle", {
+      cx: "10",
+      cy: "10",
+      r: "3.2"
+    }), /*#__PURE__*/React.createElement("path", {
+      d: "M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4"
+    })),
+    moon: /*#__PURE__*/React.createElement("path", {
+      d: "M15.5 12.2A6 6 0 0 1 7.8 4.5a6.2 6.2 0 1 0 7.7 7.7z",
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth: "1.5",
+      strokeLinejoin: "round"
+    }),
+    monitor: /*#__PURE__*/React.createElement("g", {
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth: "1.5",
+      strokeLinecap: "round",
+      strokeLinejoin: "round"
+    }, /*#__PURE__*/React.createElement("rect", {
+      x: "3",
+      y: "4",
+      width: "14",
+      height: "9.5",
+      rx: "1.5"
+    }), /*#__PURE__*/React.createElement("path", {
+      d: "M8 17h4M10 13.5V17"
     })),
     statusDots: /*#__PURE__*/React.createElement("g", {
       fill: "currentColor"
@@ -4665,6 +4738,92 @@ function StatusPopover({
   }), /*#__PURE__*/React.createElement("span", null, s.label))));
 }
 
+// Detail popover shown after the mouse rests on a row for HOVER_PEEK_DELAY ms.
+const HOVER_PEEK_DELAY = 1000;
+function ItemPeek({
+  item,
+  statusStyle,
+  anchor
+}) {
+  const ref = useRef(null);
+  const [pos, setPos] = useState({
+    left: anchor.x,
+    top: anchor.y,
+    below: true
+  });
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const pad = 12,
+      gap = 14;
+    let left = anchor.x + gap,
+      top = anchor.y + gap,
+      below = true;
+    if (left + r.width > window.innerWidth - pad) left = Math.max(pad, anchor.x - r.width - gap);
+    if (top + r.height > window.innerHeight - pad) {
+      top = Math.max(pad, anchor.y - r.height - gap);
+      below = false;
+    }
+    setPos({
+      left,
+      top,
+      below
+    });
+  }, [anchor.x, anchor.y, item]);
+  const status = STATUS_BY_KEY[item.status];
+  const overdue = isOverdue(item);
+  const kids = item.children?.length || 0;
+  const doneKids = (item.children || []).filter(c => c.status === "done").length;
+  const progress = shouldShowProgress(item) ? progressFor(item) : null;
+  const bodyHtml = item.body ? MarkdownUtils.toHtml(item.body) : "";
+  return /*#__PURE__*/React.createElement("div", {
+    ref: ref,
+    className: `peek ${pos.below ? "" : "peek-above"}`,
+    style: {
+      left: pos.left,
+      top: pos.top
+    },
+    role: "tooltip"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "peek-head"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: `pri pri-${item.priority}`
+  }, item.priority === "P0" && /*#__PURE__*/React.createElement("span", {
+    className: "p0-dot"
+  }), item.priority), /*#__PURE__*/React.createElement("span", {
+    className: "peek-title"
+  }, item.title)), /*#__PURE__*/React.createElement("dl", {
+    className: "peek-meta"
+  }, /*#__PURE__*/React.createElement("dt", null, "Status"), /*#__PURE__*/React.createElement("dd", null, /*#__PURE__*/React.createElement("span", {
+    className: "peek-status"
+  }, /*#__PURE__*/React.createElement(StatusIcon, {
+    status: item.status,
+    style: statusStyle,
+    size: 13
+  }), " ", status.label)), item.due && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("dt", null, "Due"), /*#__PURE__*/React.createElement("dd", {
+    className: overdue ? "overdue" : ""
+  }, item.due, " ", /*#__PURE__*/React.createElement("span", {
+    className: "muted"
+  }, "(", dueRelative(item), ")"))), progress !== null && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("dt", null, "Progress"), /*#__PURE__*/React.createElement("dd", null, /*#__PURE__*/React.createElement("span", {
+    className: "peek-bar"
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      width: `${progress}%`
+    }
+  })), " ", progress, "%")), kids > 0 && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("dt", null, "Sub-items"), /*#__PURE__*/React.createElement("dd", null, doneKids, " / ", kids, " done")), item.tags?.length > 0 && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("dt", null, "Tags"), /*#__PURE__*/React.createElement("dd", {
+    className: "tags"
+  }, item.tags.map(t => /*#__PURE__*/React.createElement("span", {
+    key: t,
+    className: "tag"
+  }, "#", t)))), item.reason && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("dt", null, item.status === "blocked" ? "Blocked by" : "Reason"), /*#__PURE__*/React.createElement("dd", null, item.reason))), bodyHtml && /*#__PURE__*/React.createElement("div", {
+    className: "peek-body rte-editor",
+    dangerouslySetInnerHTML: {
+      __html: bodyHtml
+    }
+  }));
+}
+
 // Single tree row
 function ItemRow({
   item,
@@ -4691,6 +4850,31 @@ function ItemRow({
 }) {
   const [statusOpen, setStatusOpen] = useState(false);
   const [priOpen, setPriOpen] = useState(false);
+  const [peek, setPeek] = useState(null); // { x, y } once the mouse has rested for HOVER_PEEK_DELAY
+  const peekTimer = useRef(null);
+  const clearPeek = () => {
+    clearTimeout(peekTimer.current);
+    peekTimer.current = null;
+    setPeek(null);
+  };
+  const onRowMouseMove = e => {
+    // Any movement resets the idle timer; the popover appears only once the mouse rests.
+    if (statusOpen || priOpen) return;
+    const {
+      clientX: x,
+      clientY: y
+    } = e;
+    clearTimeout(peekTimer.current);
+    setPeek(null);
+    peekTimer.current = setTimeout(() => setPeek({
+      x,
+      y
+    }), HOVER_PEEK_DELAY);
+  };
+  useEffect(() => () => clearTimeout(peekTimer.current), []);
+  useEffect(() => {
+    if (statusOpen || priOpen) clearPeek();
+  }, [statusOpen, priOpen]);
   const overdue = isOverdue(item);
   const isP0 = item.priority === "P0" && item.status !== "done" && item.status !== "cancelled";
   const isDone = item.status === "done" || item.status === "cancelled";
@@ -4707,8 +4891,16 @@ function ItemRow({
     draggable: true,
     onDragStart: e => onDragStart?.(e, item),
     onDragOver: e => onDragOver?.(e, item),
-    onDrop: e => onDrop?.(e, item)
-  }, /*#__PURE__*/React.createElement("span", {
+    onDrop: e => onDrop?.(e, item),
+    onMouseMove: onRowMouseMove,
+    onMouseLeave: clearPeek,
+    onMouseDown: clearPeek,
+    onDragStartCapture: clearPeek
+  }, peek && ReactDOM.createPortal(/*#__PURE__*/React.createElement(ItemPeek, {
+    item: item,
+    statusStyle: statusStyle,
+    anchor: peek
+  }), document.body), /*#__PURE__*/React.createElement("span", {
     className: "row-rail",
     style: {
       width: depth * 18
@@ -7743,7 +7935,9 @@ function App() {
       text: v
     }),
     onForceSave: () => triggerSave('Saved manually'),
-    onOpenImportExport: () => setImportExportOpen(true)
+    onOpenImportExport: () => setImportExportOpen(true),
+    theme: tweaks.theme,
+    onSetTheme: t => setTweak('theme', t)
   }), storageMode === 'local' && /*#__PURE__*/React.createElement("div", {
     className: "banner warn",
     style: {
@@ -7922,6 +8116,22 @@ function App() {
   }), " ", toast.msg), /*#__PURE__*/React.createElement(TweaksPanel, {
     title: "Tweaks"
   }, /*#__PURE__*/React.createElement(TweakSection, {
+    title: "Theme"
+  }, /*#__PURE__*/React.createElement(TweakRadio, {
+    label: "Appearance",
+    value: tweaks.theme,
+    options: [{
+      value: 'light',
+      label: 'Light'
+    }, {
+      value: 'dark',
+      label: 'Dark'
+    }, {
+      value: 'system',
+      label: 'System'
+    }],
+    onChange: v => setTweak('theme', v)
+  })), /*#__PURE__*/React.createElement(TweakSection, {
     title: "Status icons"
   }, /*#__PURE__*/React.createElement(TweakRadio, {
     label: "Style",
@@ -8067,6 +8277,25 @@ function ViewChips({
 }
 
 // ----- Header -----
+const THEME_CYCLE = {
+  system: 'light',
+  light: 'dark',
+  dark: 'system'
+};
+const THEME_META = {
+  system: {
+    icon: 'monitor',
+    label: 'System'
+  },
+  light: {
+    icon: 'sun',
+    label: 'Light'
+  },
+  dark: {
+    icon: 'moon',
+    label: 'Dark'
+  }
+};
 function Header({
   view,
   setView,
@@ -8075,8 +8304,11 @@ function Header({
   storageMode,
   searchValue,
   onSearch,
-  onOpenImportExport
+  onOpenImportExport,
+  theme,
+  onSetTheme
 }) {
+  const themeMeta = THEME_META[theme] || THEME_META.system;
   const modeIcon = storageMode === 'api' ? '⚡' : storageMode === 'direct' ? '📁' : storageMode === 'browser' ? '🌐' : '💾';
   return /*#__PURE__*/React.createElement("header", {
     className: "header"
@@ -8122,6 +8354,14 @@ function Header({
   }, "\xD7")), /*#__PURE__*/React.createElement("div", {
     className: "header-right"
   }, /*#__PURE__*/React.createElement("button", {
+    className: "header-btn",
+    onClick: () => onSetTheme(THEME_CYCLE[theme] || 'system'),
+    title: `Theme: ${themeMeta.label} — click to switch`,
+    "aria-label": `Theme: ${themeMeta.label}`
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: themeMeta.icon,
+    size: 13
+  }), " ", themeMeta.label), /*#__PURE__*/React.createElement("button", {
     className: "header-btn",
     onClick: onOpenImportExport,
     title: "Import / Export"

@@ -685,6 +685,8 @@ function App() {
         onSearch={(v) => setFilters({ ...filters, text: v })}
         onForceSave={() => triggerSave('Saved manually')}
         onOpenImportExport={() => setImportExportOpen(true)}
+        theme={tweaks.theme}
+        onSetTheme={(t) => setTweak('theme', t)}
       />
 
       {storageMode === 'local' && (
@@ -870,6 +872,16 @@ function App() {
       )}
 
       <TweaksPanel title="Tweaks">
+        <TweakSection title="Theme">
+          <TweakRadio label="Appearance"
+            value={tweaks.theme}
+            options={[
+              { value: 'light',  label: 'Light'  },
+              { value: 'dark',   label: 'Dark'   },
+              { value: 'system', label: 'System' },
+            ]}
+            onChange={v => setTweak('theme', v)}/>
+        </TweakSection>
         <TweakSection title="Status icons">
           <TweakRadio label="Style"
             value={tweaks.status_style}
@@ -957,7 +969,11 @@ function ViewChips({ filters, setFilters }) {
 }
 
 // ----- Header -----
-function Header({ view, setView, saveState, saveLabel, storageMode, searchValue, onSearch, onOpenImportExport }) {
+const THEME_CYCLE = { system: 'light', light: 'dark', dark: 'system' };
+const THEME_META  = { system: { icon: 'monitor', label: 'System' }, light: { icon: 'sun', label: 'Light' }, dark: { icon: 'moon', label: 'Dark' } };
+
+function Header({ view, setView, saveState, saveLabel, storageMode, searchValue, onSearch, onOpenImportExport, theme, onSetTheme }) {
+  const themeMeta = THEME_META[theme] || THEME_META.system;
   const modeIcon = storageMode === 'api' ? '⚡' : storageMode === 'direct' ? '📁' : storageMode === 'browser' ? '🌐' : '💾';
   return (
     <header className="header">
@@ -986,6 +1002,10 @@ function Header({ view, setView, saveState, saveLabel, storageMode, searchValue,
       </div>
 
       <div className="header-right">
+        <button className="header-btn" onClick={() => onSetTheme(THEME_CYCLE[theme] || 'system')}
+          title={`Theme: ${themeMeta.label} — click to switch`} aria-label={`Theme: ${themeMeta.label}`}>
+          <Icon name={themeMeta.icon} size={13}/> {themeMeta.label}
+        </button>
         <button className="header-btn" onClick={onOpenImportExport} title="Import / Export">
           <Icon name="archive" size={13}/> Import/Export
         </button>
