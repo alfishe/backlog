@@ -7,8 +7,9 @@
  *   - Inlines every local <script src> and <link rel="stylesheet" href>.
  *   - Pre-compiles JSX (type="text/babel") to plain JS using @babel/core,
  *     then removes the Babel CDN <script> tag — it's no longer needed.
- *   - Replaces React/ReactDOM dev CDN builds with production minified builds
- *     (much smaller; fetched once per run).
+ *   - Replaces React/ReactDOM dev CDN builds with the production builds from
+ *     node_modules, so the build needs no network and versions are locked.
+ *   - Stops with an error if any part is missing.
  *   - Skips anything inside HTML comments — commented-out blocks stay inert.
  *   - Leaves other remote URLs (fonts, etc.) untouched.
  *
@@ -19,28 +20,21 @@
  *   node bundle.js index.html ../webapp/index-style-v2.html
  *
  * Requirements:
- *   Node 18+ (uses global fetch to pull prod React builds).
- *   Run `npm install` once to get @babel/core + @babel/preset-react.
+ *   Node 18+. Run `npm ci` once.
  */
 
 const fs   = require('fs');
 const path = require('path');
 
-// JSX compiler — graceful no-op if not installed.
-// Require the preset as a module reference so Babel doesn't try to resolve it
-// by name from cwd (which may differ from __dirname when invoked from another dir).
-let babel, babelPresetReact;
-try {
-  babel           = require('@babel/core');
-  babelPresetReact = require('@babel/preset-react');
-} catch { /* npm install to enable */ }
+const babel            = require('@babel/core');
+const babelPresetReact = require('@babel/preset-react');
 
 // ---- CDN substitution table -------------------------------------------------
 // key: substring present in the CDN src URL
-// value: prod URL to fetch & inline, or null to remove the tag entirely
+// value: file in node_modules to inline, or null to remove the tag entirely
 const CDN_SWAP = [
-  { match: 'unpkg.com/react-dom@',       prod: 'https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js' },
-  { match: 'unpkg.com/react@',           prod: 'https://unpkg.com/react@18.3.1/umd/react.production.min.js' },
+  { match: 'unpkg.com/react-dom@',       prod: 'react-dom/umd/react-dom.production.min.js' },
+  { match: 'unpkg.com/react@',           prod: 'react/umd/react.production.min.js' },
   { match: 'unpkg.com/@babel/standalone', prod: null },  // removed — we pre-compile
 ];
 // react-dom must come before react in the list so substring matching works correctly
@@ -62,16 +56,7 @@ const outputPath = args[1] || path.join(inputDir, `${inputBase} (single file).ht
 function isRemote(url) { return /^(https?:)?\/\//i.test(url) || url.startsWith('data:'); }
 
 function readLocal(ref) {
-  const full = path.resolve(inputDir, ref);
-  if (!fs.existsSync(full)) { console.warn(`  ⚠ missing: ${ref}`); return null; }
-  return fs.readFileSync(full, 'utf8');
-}
-
-async function fetchRemote(url) {
-  console.log(`  ⤓ fetching ${url}`);
-  const r = await fetch(url);
-  if (!r.ok) { console.warn(`  ⚠ ${r.status} ${url}`); return null; }
-  return r.text();
+  return fs.readFileSync(path.resolve(inputDir, ref), 'utf8');
 }
 
 // Returns [start, end] pairs for every <!-- ... --> span in html.
@@ -91,25 +76,18 @@ function insideComment(pos, spans) {
 function escForScript(src) { return src.replace(/<\/script/gi, '<\\/script'); }
 function escForStyle(src)  { return src.replace(/<\/style/gi,  '<\\/style');  }
 
-// Pre-compile JSX → JS. Falls back to raw source if babel isn't installed.
+// Pre-compile JSX → JS.
 function compileJSX(src, filename) {
-  if (!babel || !babelPresetReact) return { code: src, compiled: false };
-  try {
-    const result = babel.transformSync(src, {
-      presets: [babelPresetReact],
-      filename,
-      sourceMaps: false,
-      compact: false,
-    });
-    return { code: result.code, compiled: true };
-  } catch (e) {
-    console.warn(`  ⚠ JSX compile error in ${filename}: ${e.message}`);
-    return { code: src, compiled: false };
-  }
+  return babel.transformSync(src, {
+    presets: [babelPresetReact],
+    filename,
+    sourceMaps: false,
+    compact: false,
+  }).code;
 }
 
 // ---- Inline local stylesheets -----------------------------------------------
-async function inlineStylesheets(html) {
+function inlineStylesheets(html) {
   const comments = commentSpans(html);
   const re = /<link\b([^>]*?)\brel\s*=\s*["']stylesheet["']([^>]*?)>/gi;
   const matches = [...html.matchAll(re)];
@@ -132,7 +110,7 @@ async function inlineStylesheets(html) {
 }
 
 // ---- Inline / swap / remove <script src="..."> tags -------------------------
-async function inlineScripts(html) {
+function inlineScripts(html) {
   const comments = commentSpans(html);
   const re = /<script\b([^>]*)\bsrc\s*=\s*["']([^"']+)["']([^>]*)>\s*<\/script>/gi;
   const matches = [...html.matchAll(re)];
@@ -160,30 +138,22 @@ async function inlineScripts(html) {
         console.log(`  ✗ removed ${src}`);
         // tag dropped
       } else {
-        const body = await fetchRemote(rule.prod);
-        if (body) { console.log(`  ✓ inlined prod build`); out += `<script>\n${escForScript(body)}\n</script>`; }
-        else         out += full;
+        const body = fs.readFileSync(path.join(__dirname, 'node_modules', rule.prod), 'utf8');
+        console.log(`  ✓ inlined ${rule.prod}`);
+        out += `<script>\n${escForScript(body)}\n</script>`;
       }
     } else {
       // Local file.
       let body = readLocal(src);
-      if (body == null) { out += full; }
-      else {
-        let label = src;
-        if (isBabel) {
-          const r = compileJSX(body, src);
-          body  = r.code;
-          label = r.compiled ? `${src} (JSX→JS)` : src;
-        }
-        console.log(`  ✓ script ${label}`);
-        // Strip type="text/babel", integrity, crossorigin — content has changed.
-        const attrs = allAttrs
-          .replace(/\btype\s*=\s*["']text\/babel["']/gi, '')
-          .replace(/\bintegrity\s*=\s*["'][^"']*["']/gi, '')
-          .replace(/\bcrossorigin\s*=\s*["'][^"']*["']/gi, '')
-          .replace(/\s+/g, ' ').trim();
-        out += `<script${attrs ? ' ' + attrs : ''}>\n${escForScript(body)}\n</script>`;
-      }
+      if (isBabel) body = compileJSX(body, src);
+      console.log(`  ✓ script ${src}${isBabel ? ' (JSX→JS)' : ''}`);
+      // Strip type="text/babel", integrity, crossorigin — content has changed.
+      const attrs = allAttrs
+        .replace(/\btype\s*=\s*["']text\/babel["']/gi, '')
+        .replace(/\bintegrity\s*=\s*["'][^"']*["']/gi, '')
+        .replace(/\bcrossorigin\s*=\s*["'][^"']*["']/gi, '')
+        .replace(/\s+/g, ' ').trim();
+      out += `<script${attrs ? ' ' + attrs : ''}>\n${escForScript(body)}\n</script>`;
     }
     cursor = m.index + full.length;
   }
@@ -196,8 +166,7 @@ function compileInlineBabel(html) {
   const re = /(<script\b[^>]*\btype\s*=\s*["']text\/babel["'][^>]*>)([\s\S]*?)(<\/script>)/gi;
   return html.replace(re, (full, open, body, close, offset) => {
     if (insideComment(offset, comments)) return full;
-    const { code, compiled } = compileJSX(body, 'inline.jsx');
-    if (!compiled) return full;
+    const code = compileJSX(body, 'inline.jsx');
     const attrs = open
       .replace(/^<script\b/i, '')
       .replace(/>$/, '')
@@ -209,25 +178,18 @@ function compileInlineBabel(html) {
 }
 
 // ---- Main -------------------------------------------------------------------
-(async () => {
-  if (babel && babelPresetReact) console.log('JSX: pre-compile enabled (@babel/core)');
-  else                          console.log('JSX: no @babel/core — run npm install to enable');
+console.log(`Reading ${inputPath}…`);
+let html = fs.readFileSync(inputPath, 'utf8');
 
-  console.log(`\nReading ${inputPath}…`);
-  let html = fs.readFileSync(inputPath, 'utf8');
+console.log('\nStylesheets:');
+html = inlineStylesheets(html);
 
-  console.log('\nStylesheets:');
-  html = await inlineStylesheets(html);
+console.log('\nScripts:');
+html = inlineScripts(html);
 
-  console.log('\nScripts:');
-  html = await inlineScripts(html);
+console.log('\nInline Babel blocks:');
+html = compileInlineBabel(html);
 
-  if (babel) {
-    console.log('\nInline Babel blocks:');
-    html = compileInlineBabel(html);
-  }
-
-  fs.writeFileSync(outputPath, html);
-  const kb = (fs.statSync(outputPath).size / 1024).toFixed(0);
-  console.log(`\n✔ wrote ${outputPath} (${kb} KB)`);
-})();
+fs.writeFileSync(outputPath, html);
+const kb = (fs.statSync(outputPath).size / 1024).toFixed(0);
+console.log(`\n✔ wrote ${outputPath} (${kb} KB)`);

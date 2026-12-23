@@ -11,10 +11,17 @@
 //   <!-- SECTION: INTEGRITY -->
 //   <!-- saved: ... | checksum: sha256:... | entries: N | history: N -->
 
+// Metadata fields are separated by commas, so a comma inside a value is written as
+// an HTML entity. Markdown viewers still show it as a comma.
+const escapeMeta   = v => v.replace(/,/g, '&#44;');
+const unescapeMeta = v => v.replace(/&#44;/g, ',');
+
 // ---- Parser ----
 const Parser = {
   async parse(text) {
-    if (!text || !text.trim()) {
+    // Accept Windows and old Mac line endings, and a byte order mark.
+    text = (text || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+    if (!text.trim()) {
       return { entries: [], history: [], meta: null, checksumOk: false };
     }
 
@@ -45,8 +52,10 @@ const Parser = {
         };
         // Strip section-marker prefix + surrounding whitespace to get raw content,
         // matching server.py's compute_checksum() which uses raw (marker-free) payload.
-        const rawEnt  = entriesText.slice('<!-- SECTION: ENTRIES -->'.length).trim();
-        const rawHist = historyText.slice('<!-- SECTION: HISTORY -->'.length).trim();
+        // Only blank lines are framing: a trailing space can belong to an item body.
+        const unframe = t => t.replace(/^\n+|\n+$/g, '');
+        const rawEnt  = unframe(entriesText.slice('<!-- SECTION: ENTRIES -->'.length));
+        const rawHist = unframe(historyText.slice('<!-- SECTION: HISTORY -->'.length));
         const payload = rawEnt + '\n' + rawHist;
         const buf  = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payload));
         const hash = 'sha256:' + Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
@@ -66,9 +75,6 @@ const Parser = {
 
     // Parse entries (indented markdown list)
     const GLYPH_MAP = { ' ': 'open', 'x': 'done', '!': 'blocked', '>': 'postponed', '/': 'in-progress', '-': 'cancelled' };
-    let idSeq = Date.now();
-    const uid = () => 'i-' + (++idSeq).toString(36);
-
     const entries = [];
     const stack = [{ children: entries, depth: -1, level: 0, item: null }];
     const lines = entriesText.split('\n');
@@ -86,7 +92,7 @@ const Parser = {
         // Find the item whose depth is bodyIndent - 1 (body is indented under its item)
         for (let j = stack.length - 1; j >= 0; j--) {
           if (stack[j].item && stack[j].depth === bodyIndent - 1) {
-            if (!stack[j].item.body) stack[j].item.body = '';
+            if (stack[j].item.body === null) stack[j].item.body = '';
             else stack[j].item.body += '\n';
             stack[j].item.body += bodyLine;
             break;
@@ -110,7 +116,7 @@ const Parser = {
         title = metaM[1].trim();
         for (const p of metaM[2].split(',').map(s => s.trim())) {
           if      (p.startsWith('due:'))          due         = p.slice(4).trim();
-          else if (p.startsWith('reason:'))       reason      = p.slice(7).trim();
+          else if (p.startsWith('reason:'))       reason      = unescapeMeta(p.slice(7).trim());
           else if (p.startsWith('tags:'))         tags        = p.slice(5).trim().split(/\s+/).filter(Boolean);
           else if (p.startsWith('priority:'))     priority    = p.slice(9).trim().toUpperCase();
           else if (p.startsWith('progress:'))     progress    = parseInt(p.slice(9).trim(), 10) || 0;
@@ -127,7 +133,7 @@ const Parser = {
       const parentLevel = stack[stack.length - 1].level;
 
       const item = {
-        id: uid(),
+        id: null, // computed below, once the tree is complete
         level: parentLevel + 1,
         title, status, priority, due, reason, tags,
         progress: status === 'done' ? 100 : progress,
@@ -140,6 +146,7 @@ const Parser = {
       stack[stack.length - 1].children.push(item);
       stack.push({ children: item.children, depth, level: item.level, item });
     }
+    assignIds(entries);
 
     return { entries, history, meta, checksumOk };
   },
@@ -164,7 +171,7 @@ const Parser = {
     for (const it of items) {
       const meta = [];
       if (it.due)          meta.push(`due: ${it.due}`);
-      if (it.reason)       meta.push(`reason: ${it.reason}`);
+      if (it.reason)       meta.push(`reason: ${escapeMeta(it.reason)}`);
       if (it.tags?.length) meta.push(`tags: ${it.tags.join(' ')}`);
       if (it.priority && it.priority !== 'P1') meta.push(`priority: ${it.priority}`);
       if ((it.progress ?? 0) > 0) meta.push(`progress: ${it.progress}`);
@@ -290,6 +297,13 @@ const ApiBackend = {
   },
 };
 
+// Backup file name with a timestamp that is never used twice, even for quick saves.
+let lastBackupTime = 0;
+function backupName() {
+  lastBackupTime = Math.max(Date.now(), lastBackupTime + 1);
+  return `backlog_${new Date(lastBackupTime).toISOString().slice(0, 23).replace(/[:T.]/g, '-')}.md`;
+}
+
 // ---- Direct File Backend (File System Access API) ----
 const DirectBackend = {
   dirHandle: null,
@@ -352,8 +366,13 @@ const DirectBackend = {
   async _readFile(name) {
     try {
       const h = await this.dirHandle.getFileHandle(name);
-      return (await h.getFile()).text();
-    } catch { return null; }
+      return await (await h.getFile()).text();
+    } catch (e) {
+      // Only a missing file means "empty". Any other error must reach the user,
+      // or an unreadable backlog would look empty and be overwritten.
+      if (e.name === 'NotFoundError') return null;
+      throw e;
+    }
   },
 
   async _writeFile(name, content, dirHandle) {
@@ -373,9 +392,8 @@ const DirectBackend = {
     await this._writeFile('backlog.md', content);
     // Create backup
     try {
-      const ts  = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
       const dir = await this.dirHandle.getDirectoryHandle('backups', { create: true });
-      await this._writeFile(`backlog_${ts}.md`, content, dir);
+      await this._writeFile(backupName(), content, dir);
     } catch { /* backup failure is non-fatal */ }
     return { ok: true };
   },
@@ -427,14 +445,15 @@ const DirectBackend = {
     return { content: content || '', checksum: '', exists: !!content };
   },
 
+  // Both moves write the destination first: a crash in between leaves a duplicate,
+  // never a lost item.
   async saveArchive(backlogContent, archiveContent) {
-    await this._writeFile('backlog.md', backlogContent);
     await this._writeFile('archive.md', archiveContent);
-    return { ok: true };
+    return this.save(backlogContent);
   },
 
   async restoreFromArchive(backlogContent, archiveContent) {
-    await this._writeFile('backlog.md', backlogContent);
+    await this.save(backlogContent);
     await this._writeFile('archive.md', archiveContent);
     return { ok: true };
   },
@@ -466,11 +485,11 @@ const BrowserStorageBackend = {
 
   async _get(key) {
     const db = await this._openDB();
-    return new Promise(resolve => {
+    return new Promise((resolve, reject) => {
       const tx = db.transaction(this._STORE, 'readonly');
       const get = tx.objectStore(this._STORE).get(key);
       get.onsuccess = () => resolve(get.result);
-      get.onerror = () => resolve(null);
+      get.onerror = () => reject(get.error);
     });
   },
 
@@ -485,12 +504,8 @@ const BrowserStorageBackend = {
   },
 
   async load() {
-    try {
-      const content = await this._get(this._CONTENT_KEY) || '';
-      return { content, checksum: '' };
-    } catch {
-      return { content: '', checksum: '' };
-    }
+    const content = await this._get(this._CONTENT_KEY) || '';
+    return { content, checksum: '' };
   },
 
   async save(content) {
@@ -533,9 +548,8 @@ const BrowserStorageBackend = {
   async _addBackup(content) {
     try {
       const backups = (await this._get(this._BACKUPS_KEY)) || [];
-      const ts = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
       backups.unshift({
-        name: `backlog_${ts}.md`,
+        name: backupName(),
         content,
         timestamp: new Date().toISOString(),
         size: new TextEncoder().encode(content).length,
@@ -596,18 +610,14 @@ const BrowserStorageBackend = {
   },
 
   async loadArchive() {
-    try {
-      const content = await this._get('archive') || '';
-      return { content, checksum: '', exists: !!content };
-    } catch {
-      return { content: '', checksum: '', exists: false };
-    }
+    const content = await this._get('archive') || '';
+    return { content, checksum: '', exists: !!content };
   },
 
   async saveArchive(backlogContent, archiveContent) {
     try {
+      await this._set('archive', archiveContent); // destination first, as in DirectBackend
       await this._set(this._CONTENT_KEY, backlogContent);
-      await this._set('archive', archiveContent);
       return { ok: true };
     } catch (e) {
       return { ok: false, error: e.message };
@@ -669,26 +679,130 @@ const Storage = {
     return true;
   },
 
-  async load()               { return this.backend?.load()                 ?? null; },
-  async save(content)        { return this.backend?.save(content)           ?? null; },
-  async listBackups()        { return this.backend?.listBackups()           ?? [];   },
-  async restoreBackup(name)  { return this.backend?.restoreBackup(name)     ?? { ok: false }; },
-  async getHealthInfo()      { return this.backend?.getHealthInfo?.()       ?? {};   },
-  async loadArchive()        { return this.backend?.loadArchive?.()         ?? { content: '', exists: false }; },
-  async saveArchive(backlog, archive) { return this.backend?.saveArchive?.(backlog, archive) ?? { ok: false }; },
-  async restoreFromArchive(backlog, archive) { return this.backend?.restoreFromArchive?.(backlog, archive) ?? { ok: false }; },
+  // Text last known to be on disk. null means it was never read successfully,
+  // and then writing is refused.
+  _seen: null,
+  _archiveSeen: null,
+  _queue: Promise.resolve(),
+
+  // Run disk operations one at a time, so a poll never sees a half-finished save.
+  _exclusive(fn) {
+    const run = this._queue.then(fn);
+    this._queue = run.catch(() => {});
+    return run;
+  },
+
+  // Load and parse backlog.md. Throws if it cannot be read or understood.
+  open() {
+    return this._exclusive(async () => {
+      this._seen = null;
+      const content = (await this.backend.load())?.content || '';
+      const parsed  = await parseOrThrow(content, 'backlog.md');
+      this._seen = content;
+      return parsed;
+    });
+  },
+
+  openArchive() {
+    return this._exclusive(async () => {
+      this._archiveSeen = null;
+      const content = (await this.backend.loadArchive())?.content || '';
+      const parsed  = await parseOrThrow(content, 'archive.md');
+      this._archiveSeen = content;
+      return parsed;
+    });
+  },
+
+  // Throws a 'conflict' error if the file changed since it was last read.
+  // force keeps the caller's version, after backing up the one on disk.
+  save(content, { force = false } = {}) {
+    return this._exclusive(async () => {
+      const disk = await this._checkBacklog(force);
+      if (force && disk && !sameContent(disk, this._seen)) {
+        requireOk(await this.backend.save(disk)); // every save also writes a backup
+      }
+      const result = requireOk(await this.backend.save(content));
+      this._seen = content;
+      return result;
+    });
+  },
+
+  async _checkBacklog(force) {
+    if (this._seen === null) throw new Error('backlog.md was not loaded, so saving is off');
+    const disk = (await this.backend.load())?.content || '';
+    if (!force && !sameContent(disk, this._seen)) throw conflictError('backlog.md');
+    return disk;
+  },
+
+  async _move(method, backlog, archive) {
+    await this._checkBacklog(false);
+    if (this._archiveSeen === null) throw new Error('archive.md was not loaded');
+    const disk = (await this.backend.loadArchive())?.content || '';
+    if (!sameContent(disk, this._archiveSeen)) throw conflictError('archive.md');
+    const result = requireOk(await this.backend[method](backlog, archive));
+    this._seen = backlog;
+    this._archiveSeen = archive;
+    return result;
+  },
+  saveArchive(backlog, archive)        { return this._exclusive(() => this._move('saveArchive', backlog, archive)); },
+  restoreFromArchive(backlog, archive) { return this._exclusive(() => this._move('restoreFromArchive', backlog, archive)); },
+
+  // Report an external change, or null. The caller applies it, then calls accept().
+  poll() {
+    return this._exclusive(async () => {
+      if (this._seen === null) return null;
+      const content = (await this.backend.load())?.content;
+      if (!content || sameContent(content, this._seen)) return null;
+      const parsed = await parseOrThrow(content, 'backlog.md');
+      return { parsed, accept: () => { this._seen = content; } };
+    });
+  },
+
+  async listBackups()       { return this.backend?.listBackups()     ?? []; },
+  restoreBackup(name)       { return this._exclusive(() => this.backend.restoreBackup(name)); },
+  async getHealthInfo()     { return this.backend?.getHealthInfo?.() ?? {}; },
 };
+
+// Compare file text, ignoring line endings and the time in the integrity marker.
+function sameContent(a, b) {
+  const norm = t => t.replace(/\r\n?/g, '\n').replace(/<!-- saved:[^|]*\|/, '');
+  return norm(a) === norm(b);
+}
+
+function conflictError(name) {
+  return Object.assign(new Error(`${name} was changed by another program`), { code: 'conflict' });
+}
+
+function requireOk(result) {
+  if (!result || result.ok === false) throw new Error(result?.error || 'Write failed');
+  return result;
+}
+
+// Refuse text that clearly holds data we failed to read: showing it as an empty
+// list would let the next save erase it.
+async function parseOrThrow(content, name) {
+  const parsed = await Parser.parse(content);
+  if (parsed.entries.length === 0) {
+    const foreign = !content.includes('<!-- SECTION: ENTRIES -->') &&
+      content.split(/\r\n?|\n/).some(l => l.trim() && !/^\uFEFF?#/.test(l));
+    if (foreign || parsed.meta?.entryCount > 0) {
+      throw new Error(`${name} has content, but no items could be read from it`);
+    }
+  }
+  return parsed;
+}
 
 // ---- SyncPoller — detect external file changes (5s interval) ----
 const SyncPoller = {
-  _timer:           null,
-  lastChecksum:     '',
-  _onExternalChange: null,
-  _isDirty:          null,
+  _timer:   null,
+  _onChange: null,
+  _isDirty:  null,
 
-  start({ onExternalChange, isDirty }) {
-    this._onExternalChange = onExternalChange;
-    this._isDirty          = isDirty;
+  // onChange(parsed) returns true once the new data is in use.
+  start({ onChange, isDirty }) {
+    this.stop();
+    this._onChange = onChange;
+    this._isDirty  = isDirty;
     this._timer = setInterval(() => this._tick(), 5000);
   },
 
@@ -697,20 +811,12 @@ const SyncPoller = {
   },
 
   async _tick() {
-    if (Storage.mode === 'local' || !Storage.backend) return;
+    // With unsaved edits there is nothing to reload: the save itself finds the conflict.
+    if (this._isDirty()) return;
     try {
-      const raw    = await Storage.load();
-      if (!raw?.content) return;
-      const parsed = await Parser.parse(raw.content);
-      const cs     = parsed.meta?.checksum || '';
-      if (!cs || cs === this.lastChecksum) return;
-      this.lastChecksum = cs;
-      if (this._isDirty?.()) {
-        this._onExternalChange?.('warn', null);
-      } else {
-        this._onExternalChange?.('reload', parsed);
-      }
-    } catch { /* silent on poll errors */ }
+      const change = await Storage.poll();
+      if (change && await this._onChange(change.parsed)) change.accept();
+    } catch { /* unreadable for now, for example mid-sync: try again next time */ }
   },
 };
 

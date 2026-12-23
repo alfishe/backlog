@@ -523,41 +523,85 @@ const ClipboardUtils = {
   }
 };
 
-// ---- Archive Helpers ----
-function getRestorePath(entries, itemId) {
-  // Build path of parent IDs from root to item's parent
-  const path = [];
-  function find(items, targetId, currentPath) {
-    for (const it of items) {
-      if (it.id === targetId) return currentPath;
-      if (it.children?.length) {
-        const result = find(it.children, targetId, [...currentPath, it.id]);
-        if (result) return result;
-      }
-    }
-    return null;
+// ---- Item IDs ----
+// IDs are computed, not stored in the file: the same file always gives the same IDs.
+// They depend on the parent, the title, and a counter for siblings with equal titles.
+
+// 53-bit string hash (cyrb53, public domain).
+function hash53(str) {
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
   }
-  return find(entries, itemId, [])?.join('/') || '';
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
 }
 
-function removeItems(entries, itemIds) {
-  // Remove items by ID, returns removed items with their children
-  const removed = [];
-  const idsSet = new Set(itemIds);
-  function remove(items) {
-    const kept = [];
-    for (const it of items) {
-      if (idsSet.has(it.id)) {
-        removed.push(it);
-      } else {
-        if (it.children?.length) it.children = remove(it.children);
-        kept.push(it);
-      }
-    }
-    return kept;
+const itemId = (parentId, title, n) => 'i-' + hash53(`${parentId}\n${n}\n${title}`).toString(36);
+
+// Set the ID of every item, in place.
+function assignIds(items, parentId = '') {
+  const seen = new Map();
+  for (const it of items) {
+    const n = seen.get(it.title) || 0;
+    seen.set(it.title, n + 1);
+    it.id = itemId(parentId, it.title, n);
+    if (it.children?.length) assignIds(it.children, it.id);
   }
-  const newEntries = remove(entries);
-  return { entries: newEntries, removed };
+}
+
+// ID for an item about to be added to siblings; never one already in use there.
+function newItemId(siblings, title, parentId = '') {
+  let n = siblings.filter(it => it.title === title).length;
+  while (siblings.some(it => it.id === itemId(parentId, title, n))) n++;
+  return itemId(parentId, title, n);
+}
+
+// ---- Archive Helpers ----
+// These return new trees and never change their input, so a failed save loses nothing.
+
+function planArchive(entries, archiveEntries, ids, date) {
+  entries = structuredClone(entries);
+  const wanted = new Set(ids);
+  const moved  = [];
+  // A selected item takes its whole subtree along, so do not look inside it.
+  const chosen = new Set();
+  (function pick(items) {
+    for (const it of items) wanted.has(it.id) ? chosen.add(it) : pick(it.children || []);
+  })(entries);
+  assignIds(entries); // restore paths must hold the IDs that the next load will compute
+
+  function take(items, path) {
+    return items.filter(it => {
+      if (chosen.has(it)) {
+        moved.push({ ...it, archived: date, restorePath: path.join('/') || null });
+        return false;
+      }
+      if (it.children?.length) it.children = take(it.children, [...path, it.id]);
+      return true;
+    });
+  }
+  entries = take(entries, []);
+  return { entries, archive: [...structuredClone(archiveEntries), ...moved], moved };
+}
+
+function planRestore(entries, archiveEntries, ids) {
+  entries = structuredClone(entries);
+  assignIds(entries);
+  const wanted   = new Set(ids);
+  const restored = structuredClone(archiveEntries.filter(it => wanted.has(it.id)));
+  const archive  = structuredClone(archiveEntries.filter(it => !wanted.has(it.id)));
+  const orphans  = []; // items whose parent no longer exists; they go to the root
+  for (const it of restored) {
+    if (!insertAtPath(entries, it, it.restorePath)) orphans.push(it);
+    delete it.archived;
+    delete it.restorePath;
+  }
+  assignIds(entries); // items get the IDs of their new place
+  return { entries, archive, restored, orphans };
 }
 
 function insertAtPath(entries, item, restorePath) {
@@ -571,7 +615,7 @@ function insertAtPath(entries, item, restorePath) {
   for (const pid of pathIds) {
     const parent = current.find(it => it.id === pid);
     if (!parent) {
-      // Parent not found - insert at root with warning
+      // Parent not found: insert at root and tell the caller
       entries.push(item);
       return false;
     }
@@ -589,5 +633,5 @@ Object.assign(window, {
   Icon, StatusIcon, ColorStatusIcon, STATUS_COLORS, STATUS_EMOJI, StatusStyleContext,
   PROGRESS_STEPS, snapProgress, progressFor, shouldShowProgress, cycleProgress, ProgressGauge,
   MarkdownUtils, ClipboardUtils,
-  getRestorePath, removeItems, insertAtPath
+  assignIds, newItemId, planArchive, planRestore, insertAtPath
 });

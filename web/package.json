@@ -5,6 +5,12 @@
   "private": true,
   "dependencies": {
     "@babel/core": "^7.29.0",
-    "@babel/preset-react": "^7.28.5"
+    "@babel/preset-react": "^7.28.5",
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "scripts": {
+    "build": "node bundle.js index.html ../webapp/index-style-v2.html",
+    "test": "node --test \"test/*.test.js\""
   }
 }

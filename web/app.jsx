@@ -56,6 +56,7 @@ function App() {
   const [itemDialog, setItemDialog] = useStateMain(null);
   const [confirm, setConfirm]       = useStateMain(null);
   const [needsConnect, setNeedsConnect] = useStateMain(false);
+  const [loadError, setLoadError]   = useStateMain(null); // message; saving is off while set
   const [archiveData, setArchiveData] = useStateMain({ entries: [], history: [] });
 
   const TWEAK_DEFAULTS = { accent_hue: 35, density: 'comfortable', show_ids: false, paper_texture: true, status_style: 'color', sort_mode: 'priority', theme: 'system' };
@@ -66,6 +67,7 @@ function App() {
   const latestExpandedMap = useRefMain(expandedMap);
   const isDirtyRef        = useRefMain(false);
   const saveTimerRef      = useRefMain(null);
+  const editSeqRef        = useRefMain(0); // tells whether edits arrived during a save
 
   useEffectMain(() => { latestData.current = data; },         [data]);
   useEffectMain(() => { latestExpandedMap.current = expandedMap; }, [expandedMap]);
@@ -102,12 +104,6 @@ function App() {
 
         if (mode === 'local') { setIsLoading(false); return; }
 
-        if (mode === 'browser') {
-          if (cancelled) return;
-          await applyStorageData(mode, () => cancelled);
-          return;
-        }
-
         if (mode === 'direct') {
           // Try silent reconnect — works if permission is still active from a previous session.
           const ok = await Storage.tryAutoConnect();
@@ -121,53 +117,13 @@ function App() {
         // API mode needs no init — server is already running.
 
         if (cancelled) return;
-        await applyStorageData(mode, () => cancelled);
+        await loadBacklog(() => cancelled);
       } catch (e) {
-        if (cancelled) return;
-        setStorageMode('local');
-        showToast('Storage init failed: ' + e.message, 'err');
+        if (!cancelled) setLoadError(e.message);
       } finally {
         if (!cancelled) setIsLoading(false);
       }
     }
-
-    async function applyStorageData(mode, isCancelled) {
-      const [raw, backups, sizeInfo] = await Promise.all([
-        Storage.load(),
-        Storage.listBackups(),
-        Storage.getHealthInfo(),
-      ]);
-      if (isCancelled?.()) return;
-
-      const parsed  = await Parser.parse(raw?.content || '');
-      const newData = await buildDataFromStorage(parsed, backups, mode || Storage.mode, sizeInfo);
-
-      if (isCancelled?.()) return;
-      setData(newData);
-
-      if (!loadLocalState()?.expandedMap) {
-        const em = {};
-        walkTree(newData.entries, it => { em[it.id] = !it.collapsed; });
-        setExpandedMap(em);
-      }
-
-      if (!parsed.checksumOk && parsed.meta) setShowWarning(true);
-
-      SyncPoller.lastChecksum = parsed.meta?.checksum || '';
-      SyncPoller.start({
-        isDirty: () => isDirtyRef.current,
-        onExternalChange: async (kind, freshParsed) => {
-          if (kind === 'warn') {
-            showToast('File changed externally — you have unsaved edits', 'warn');
-          } else if (kind === 'reload' && freshParsed) {
-            const [nb, ns] = await Promise.all([Storage.listBackups(), Storage.getHealthInfo()]);
-            setData(await buildDataFromStorage(freshParsed, nb, Storage.mode, ns));
-            showToast('Reloaded from disk');
-          }
-        },
-      });
-    }
-
 
     initStorage();
     return () => { cancelled = true; SyncPoller.stop(); };
@@ -183,46 +139,66 @@ function App() {
     setTimeout(() => setToast(t => (t && Date.now() - t.t >= 2400) ? null : t), 2500);
   };
 
+  // ---- Load backlog.md and start watching it. Throws if it cannot be read. ----
+  const loadBacklog = async (isCancelled) => {
+    const show = async (parsed) => {
+      const [backups, sizeInfo] = await Promise.all([Storage.listBackups(), Storage.getHealthInfo()]);
+      return buildDataFromStorage(parsed, backups, Storage.mode, sizeInfo);
+    };
+
+    SyncPoller.stop();
+    let parsed;
+    try { parsed = await Storage.open(); }
+    catch (e) { setLoadError(e.message); throw e; }
+    const newData = await show(parsed);
+    if (isCancelled?.()) return;
+
+    clearTimeout(saveTimerRef.current); // a pending save would hold the data being replaced
+    isDirtyRef.current = false;
+    setData(newData);
+    setLoadError(null);
+    setNeedsConnect(false);
+    setSaveState({ status: 'idle', lastSaved: newData.health.lastSave });
+    setShowWarning(!parsed.checksumOk && !!parsed.meta);
+    if (!loadLocalState()?.expandedMap) {
+      const em = {};
+      walkTree(newData.entries, it => { em[it.id] = !it.collapsed; });
+      setExpandedMap(em);
+    }
+
+    SyncPoller.start({
+      isDirty: () => isDirtyRef.current,
+      onChange: async (fresh) => {
+        const next = await show(fresh);
+        if (isDirtyRef.current) return false; // edited meanwhile: the save will report the conflict
+        setData(next);
+        showToast('Reloaded from disk');
+        return true;
+      },
+    });
+  };
+
+  const handleRetryLoad = async () => {
+    try { await loadBacklog(); }
+    catch (e) { setLoadError(e.message); }
+  };
+
   // ---- Connect to backlog.md (user-triggered, called from the connect banner) ----
   const handleConnect = async () => {
     try {
       await Storage.connect();
-      const [raw, backups, sizeInfo] = await Promise.all([
-        Storage.load(),
-        Storage.listBackups(),
-        Storage.getHealthInfo(),
-      ]);
-      const parsed  = await Parser.parse(raw?.content || '');
-      const newData = await buildDataFromStorage(parsed, backups, Storage.mode, sizeInfo);
-      setData(newData);
-      if (!loadLocalState()?.expandedMap) {
-        const em = {};
-        walkTree(newData.entries, it => { em[it.id] = !it.collapsed; });
-        setExpandedMap(em);
-      }
-      if (!parsed.checksumOk && parsed.meta) setShowWarning(true);
-      SyncPoller.lastChecksum = parsed.meta?.checksum || '';
-      SyncPoller.start({
-        isDirty: () => isDirtyRef.current,
-        onExternalChange: async (kind, freshParsed) => {
-          if (kind === 'warn') {
-            showToast('File changed externally — you have unsaved edits', 'warn');
-          } else if (kind === 'reload' && freshParsed) {
-            const [nb, ns] = await Promise.all([Storage.listBackups(), Storage.getHealthInfo()]);
-            setData(await buildDataFromStorage(freshParsed, nb, Storage.mode, ns));
-            showToast('Reloaded from disk');
-          }
-        },
-      });
-      setNeedsConnect(false);
     } catch (e) {
       showToast('Connect failed: ' + e.message, 'err');
+      return;
     }
+    setNeedsConnect(false);
+    await handleRetryLoad();
   };
 
   // ---- Real async save ----
-  const triggerSave = (label) => {
+  const triggerSave = (label, options) => {
     isDirtyRef.current = true;
+    const seq = ++editSeqRef.current;
     setSaveState(prev => ({ ...prev, status: 'saving' }));
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
 
@@ -230,14 +206,12 @@ function App() {
       const d  = latestData.current;
       const em = latestExpandedMap.current;
       try {
-        if (Storage.isConnected()) {
+        if (Storage.mode !== 'local') {
           const content = await Parser.serialize({ entries: d.entries, history: d.history });
-          await Storage.save(content);
-          // Keep SyncPoller in sync with our own save to avoid false external-change triggers.
-          const cm = content.match(/checksum:\s*(sha256:[a-f0-9]+)/);
-          if (cm) SyncPoller.lastChecksum = cm[1];
+          await Storage.save(content, options);
         }
         saveLocalState(em, tweaks);
+        if (seq !== editSeqRef.current) return; // edited while saving: the next save is already due
         isDirtyRef.current = false;
         const now = new Date().toISOString();
         setSaveState({ status: 'saved', lastSaved: now });
@@ -249,10 +223,21 @@ function App() {
         if (label) showToast(label);
       } catch (e) {
         setSaveState(prev => ({ ...prev, status: 'error' }));
-        showToast('Save failed: ' + e.message, 'err');
+        if (e.code === 'conflict') askConflict();
+        else showToast('Save failed: ' + e.message, 'err');
       }
     }, 600);
   };
+
+  // The file changed on disk while there are unsaved edits: the user picks a version.
+  const askConflict = () => setConfirm({
+    title:   'backlog.md changed on disk',
+    message: 'Another program changed the file, and you have unsaved edits here. Which version do you want to keep?',
+    detail:  <span className="muted">If you keep yours, the version on disk is saved to backups first.</span>,
+    alternative: { label: 'Load from disk', onClick: () => { setConfirm(null); handleRetryLoad(); } },
+    confirmLabel: 'Keep mine',
+    onConfirm: () => { setConfirm(null); triggerSave('Saved', { force: true }); },
+  });
 
   const mutate = (fn) => {
     isDirtyRef.current = true;
@@ -398,21 +383,22 @@ function App() {
       });
       triggerSave('Saved');
     } else {
-      const newId = 'n-' + Math.random().toString(36).slice(2, 8);
       mutate(d => {
-        const node = { id: newId, level: 1, ...vals, children: [], collapsed: false };
+        const node = { id: null, level: 1, ...vals, children: [], collapsed: false };
         if (itemDialog.mode === 'add-child' && itemDialog.parentId) {
           const parent = findItem(d.entries, itemDialog.parentId);
           if (parent) {
             parent.children = parent.children || [];
+            node.id = newItemId(parent.children, node.title, parent.id);
             node.level = (parent.level || 1) + 1;
             parent.children.push(node);
             setExpandedMap(m => ({ ...m, [parent.id]: true }));
           }
         } else {
+          node.id = newItemId(d.entries, node.title);
           d.entries.push(node);
         }
-        d.history.unshift({ timestamp: new Date().toISOString(), itemId: newId, action: 'item_created', details: vals.title });
+        d.history.unshift({ timestamp: new Date().toISOString(), itemId: node.id, action: 'item_created', details: vals.title });
       });
       triggerSave('Added');
     }
@@ -493,15 +479,11 @@ function App() {
       onConfirm: async () => {
         setConfirm(null);
         try {
-          if (Storage.isConnected()) {
+          if (Storage.mode !== 'local') {
+            clearTimeout(saveTimerRef.current);
             const result = await Storage.restoreBackup(b.name);
             if (!result.ok) throw new Error(result.error || 'Restore failed');
-            const [raw, backups, sizeInfo] = await Promise.all([Storage.load(), Storage.listBackups(), Storage.getHealthInfo()]);
-            const parsed  = await Parser.parse(raw?.content || '');
-            const newData = await buildDataFromStorage(parsed, backups, storageMode, sizeInfo);
-            setData(newData);
-            SyncPoller.lastChecksum = parsed.meta?.checksum || '';
-            isDirtyRef.current = false;
+            await loadBacklog();
           }
           showToast(`Restored from ${b.name.slice(0, 28)}…`);
         } catch (e) {
@@ -513,6 +495,7 @@ function App() {
 
   // ---- Import entries from parsed content ----
   const handleImport = ({ entries, history }) => {
+    assignIds(entries); // a JSON export can hold IDs from another session
     mutate(d => {
       d.entries = entries;
       if (history?.length) d.history = [...history, ...d.history];
@@ -524,14 +507,12 @@ function App() {
 
   // ---- Archive functions ----
   const loadArchive = async () => {
+    if (Storage.mode === 'local') return;
     try {
-      const raw = await Storage.loadArchive();
-      if (raw.exists && raw.content) {
-        const parsed = await Parser.parse(raw.content);
-        setArchiveData({ entries: parsed.entries || [], history: parsed.history || [] });
-      }
+      const { entries, history } = await Storage.openArchive();
+      setArchiveData({ entries, history });
     } catch (e) {
-      console.error('Failed to load archive:', e);
+      showToast('Archive not loaded: ' + e.message, 'err');
     }
   };
 
@@ -540,122 +521,62 @@ function App() {
     if (view === 'admin') loadArchive();
   }, [view]);
 
-  const handleArchiveItems = async (itemIds) => {
-    const now = new Date().toISOString().slice(0, 10);
-    const toArchive = [];
-
-    // Build items to archive with restore-path metadata
-    for (const id of itemIds) {
-      const item = findItem(data.entries, id);
-      if (!item) continue;
-      const restorePath = getRestorePath(data.entries, id);
-      // Deep clone and add archive metadata
-      const cloned = JSON.parse(JSON.stringify(item));
-      cloned.archived = now;
-      cloned.restorePath = restorePath || null;
-      toArchive.push(cloned);
-    }
-
-    if (toArchive.length === 0) return;
-
-    // Remove from backlog
-    const { entries: newEntries } = removeItems([...data.entries], itemIds);
-
-    // Add to archive
-    const newArchiveEntries = [...archiveData.entries, ...toArchive];
-
-    // Add history entries
-    const newHistory = [...data.history];
-    for (const item of toArchive) {
-      newHistory.unshift({
-        timestamp: new Date().toISOString(),
-        itemId: item.id,
-        action: 'item_archived',
-        details: `moved to archive.md`
-      });
-    }
-
+  // Archive or restore. Both files are read again first, so that nothing is written
+  // over a file that could not be read or that changed on disk.
+  const moveItems = async (makePlan, write, action, details) => {
+    clearTimeout(saveTimerRef.current); // this write includes any pending edits
+    const seq = editSeqRef.current;
     try {
-      // Serialize both files
-      const backlogContent = await Parser.serialize({ entries: newEntries, history: newHistory });
-      const archiveContent = await Parser.serialize({ entries: newArchiveEntries, history: archiveData.history });
-
-      // Save both atomically
-      const result = await Storage.saveArchive(backlogContent, archiveContent);
-      if (!result.ok) throw new Error('Archive failed');
-
-      // Update local state
-      setData(d => ({ ...d, entries: newEntries, history: newHistory }));
-      setArchiveData({ entries: newArchiveEntries, history: archiveData.history });
-      isDirtyRef.current = false;
-
-      showToast(`Archived ${toArchive.length} item${toArchive.length > 1 ? 's' : ''}`);
+      const archived = await Storage.openArchive();
+      const current  = latestData.current;
+      const plan     = makePlan(current.entries, archived.entries);
+      const items    = plan.moved || plan.restored;
+      if (items.length) {
+        const timestamp = new Date().toISOString();
+        const rows    = items.map(it => ({ timestamp, itemId: it.id, action, details }));
+        const history = [...rows.reverse(), ...current.history];
+        const backlog = await Parser.serialize({ entries: plan.entries, history });
+        const archive = await Parser.serialize({ entries: plan.archive, history: archived.history });
+        await write(backlog, archive);
+        // Read back what was written, so that IDs match the files.
+        const [b, a] = [await Parser.parse(backlog), await Parser.parse(archive)];
+        setData(d => ({ ...d, entries: b.entries, history }));
+        setArchiveData({ entries: a.entries, history: a.history });
+        if (seq === editSeqRef.current) {
+          isDirtyRef.current = false;
+          setSaveState({ status: 'saved', lastSaved: timestamp });
+        }
+        return plan;
+      }
     } catch (e) {
-      showToast('Archive failed: ' + e.message, 'err');
+      if (e.code === 'conflict' && isDirtyRef.current) askConflict();
+      else {
+        showToast('Archive action failed: ' + e.message, 'err');
+        if (isDirtyRef.current) triggerSave();
+      }
+      return null;
     }
+    if (isDirtyRef.current) triggerSave();
+    return null;
   };
 
-  const handleRestoreItems = async (itemIds) => {
-    const toRestore = [];
-    const remainingArchive = [];
+  const plural = (n) => `${n} item${n > 1 ? 's' : ''}`;
 
-    // Find items to restore
-    for (const item of archiveData.entries) {
-      if (itemIds.includes(item.id)) {
-        toRestore.push(item);
-      } else {
-        remainingArchive.push(item);
-      }
-    }
+  const handleArchiveItems = async (ids) => {
+    const today = new Date().toISOString().slice(0, 10);
+    const plan = await moveItems(
+      (entries, archive) => planArchive(entries, archive, ids, today),
+      (b, a) => Storage.saveArchive(b, a), 'item_archived', 'moved to archive.md');
+    if (plan) showToast(`Archived ${plural(plan.moved.length)}`);
+  };
 
-    if (toRestore.length === 0) return;
-
-    // Restore to backlog
-    const newEntries = [...data.entries];
-    const warnings = [];
-    for (const item of toRestore) {
-      const restorePath = item.restorePath;
-      // Clear archive metadata
-      delete item.archived;
-      delete item.restorePath;
-      // Try to insert at original location
-      const inserted = insertAtPath(newEntries, item, restorePath);
-      if (!inserted) {
-        warnings.push(item.title);
-      }
-    }
-
-    // Add history entries
-    const newHistory = [...data.history];
-    for (const item of toRestore) {
-      newHistory.unshift({
-        timestamp: new Date().toISOString(),
-        itemId: item.id,
-        action: 'item_restored',
-        details: `restored from archive`
-      });
-    }
-
-    try {
-      // Serialize both files
-      const backlogContent = await Parser.serialize({ entries: newEntries, history: newHistory });
-      const archiveContent = await Parser.serialize({ entries: remainingArchive, history: archiveData.history });
-
-      // Save both atomically
-      const result = await Storage.restoreFromArchive(backlogContent, archiveContent);
-      if (!result.ok) throw new Error('Restore failed');
-
-      // Update local state
-      setData(d => ({ ...d, entries: newEntries, history: newHistory }));
-      setArchiveData({ entries: remainingArchive, history: archiveData.history });
-      isDirtyRef.current = false;
-
-      let msg = `Restored ${toRestore.length} item${toRestore.length > 1 ? 's' : ''}`;
-      if (warnings.length) msg += ` (${warnings.length} to root - parent not found)`;
-      showToast(msg);
-    } catch (e) {
-      showToast('Restore failed: ' + e.message, 'err');
-    }
+  const handleRestoreItems = async (ids) => {
+    const plan = await moveItems(
+      (entries, archive) => planRestore(entries, archive, ids),
+      (b, a) => Storage.restoreFromArchive(b, a), 'item_restored', 'restored from archive');
+    if (!plan) return;
+    const n = plan.orphans.length;
+    showToast(`Restored ${plural(plan.restored.length)}` + (n ? ` (${n} to root - parent not found)` : ''));
   };
 
   const saveLabel  = saveState.status === 'saving' ? 'Saving…'
@@ -716,6 +637,14 @@ function App() {
           No <code className="mono">backlog.md</code> connected — grant one-time folder access, then reloads are silent.
           <button className="btn-primary" style={{marginLeft:'auto',flexShrink:0,fontSize:12,padding:'3px 10px'}}
             onClick={handleConnect}>Open folder…</button>
+        </div>
+      )}
+
+      {loadError && (
+        <div className="banner warn" role="alert">
+          <Icon name="warn" size={14}/>
+          <span><strong>Backlog not loaded, so saving is off.</strong> {loadError}</span>
+          <button className="banner-close" onClick={handleRetryLoad}>Retry</button>
         </div>
       )}
 
@@ -855,6 +784,7 @@ function App() {
         detail={confirm?.detail}
         confirmLabel={confirm?.confirmLabel}
         danger={confirm?.danger}
+        alternative={confirm?.alternative}
         onCancel={() => setConfirm(null)}
         onConfirm={confirm?.onConfirm}
       />

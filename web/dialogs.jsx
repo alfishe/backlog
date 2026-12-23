@@ -460,7 +460,7 @@ function ItemDialog({ open, mode, initial, onClose, onSubmit, recentTags = [] })
 }
 
 // --- Confirm dialog ---
-function ConfirmDialog({ open, title, message, detail, confirmLabel = "Confirm", danger = false, onCancel, onConfirm }) {
+function ConfirmDialog({ open, title, message, detail, confirmLabel = "Confirm", danger = false, alternative, onCancel, onConfirm }) {
   return (
     <Dialog open={open} onClose={onCancel} width={420} labelledBy="dlg-confirm-title">
       <DialogHeader id="dlg-confirm-title" eyebrow="Confirm" title={title} onClose={onCancel}/>
@@ -472,6 +472,9 @@ function ConfirmDialog({ open, title, message, detail, confirmLabel = "Confirm",
         <span/>
         <div className="dlg-foot-actions">
           <button type="button" className="btn-secondary" onClick={onCancel}>Cancel</button>
+          {alternative && (
+            <button type="button" className="btn-secondary" onClick={alternative.onClick}>{alternative.label}</button>
+          )}
           <button type="button"
             className={danger ? "btn-danger" : "btn-primary"}
             onClick={onConfirm} autoFocus>{confirmLabel}</button>

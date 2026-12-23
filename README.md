@@ -131,6 +131,21 @@ The `restore-path` stores the original parent chain, allowing items to be restor
 - **Chrome / Edge direct file access** — reads and writes `backlog.md` on disk directly via the File System Access API; no server needed
 - **Firefox / Safari support** — full read-write via IndexedDB when File System Access API is unavailable; export to `.md`/`.json` anytime to get a portable file
 
+### When the File Changes Outside the App
+
+- With no unsaved edits, the app reloads the file within about 5 seconds.
+- With unsaved edits, it asks which version to keep. If you keep yours, the version on disk goes to `backups/` first.
+- If the file cannot be read, saving is turned off until it loads again, so a damaged file is never overwritten.
+
+## Development
+
+```bash
+cd web
+npm ci
+npm test         # parser, storage and build tests
+npm run build    # rebuild webapp/index-style-v2.html after changing the sources
+```
+
 ## Two Storage Modes
 
 The app detects which mode to use automatically:

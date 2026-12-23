@@ -1,0 +1,166 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { loadApp, item } = require('./load');
+
+// In-memory folder with the File System Access API calls that DirectBackend uses.
+function fakeFolder(files = {}) {
+  const dir = {
+    files, writes: [], failRead: null, failWrite: null,
+    async getFileHandle(name, opts) {
+      if (dir.failRead === name) throw Object.assign(new Error('disk error'), { name: 'NotReadableError' });
+      if (!(name in files) && !opts?.create) throw Object.assign(new Error('missing'), { name: 'NotFoundError' });
+      return {
+        getFile: async () => ({ text: async () => files[name], size: files[name].length, lastModified: 0 }),
+        createWritable: async () => {
+          let text;
+          return {
+            write: async t => { text = t; },
+            close: async () => {
+              if (dir.failWrite === name) throw new Error('disk full');
+              dir.writes.push(name);
+              files[name] = text;
+            },
+          };
+        },
+      };
+    },
+    getDirectoryHandle: async () => (dir.backups ??= fakeFolder()),
+  };
+  return dir;
+}
+
+async function setup(titles = ['A']) {
+  const app = loadApp();
+  const md = (...t) => app.Parser.serialize({ entries: t.map(x => item(x)), history: [] });
+  const dir = fakeFolder({ 'backlog.md': await md(...titles) });
+  app.DirectBackend.dirHandle = dir;
+  app.Storage.backend = app.DirectBackend;
+  app.Storage.mode = 'direct';
+  return { ...app, app, dir, md };
+}
+
+const poller = (SyncPoller, state) => SyncPoller.start({
+  isDirty: () => state.dirty,
+  onChange: async parsed => { state.seen.push(parsed.entries.map(e => e.title).join()); return true; },
+});
+
+test('J3: an edit that keeps the old marker is reloaded, once', async () => {
+  const { Storage, SyncPoller, dir } = await setup();
+  await Storage.open();
+  const state = { dirty: false, seen: [] };
+  poller(SyncPoller, state);
+  await SyncPoller._tick();
+  dir.files['backlog.md'] = dir.files['backlog.md'].replace('] A', '] Edited');
+  await SyncPoller._tick();
+  await SyncPoller._tick();
+  assert.deepEqual(state.seen, ['Edited']);
+});
+
+test('J3: our own saves and new line endings are not external changes', async () => {
+  const { Storage, SyncPoller, dir, md } = await setup();
+  await Storage.open();
+  const state = { dirty: false, seen: [] };
+  poller(SyncPoller, state);
+  await Storage.save(await md('A', 'B'));
+  await SyncPoller._tick();
+  dir.files['backlog.md'] = dir.files['backlog.md'].replace(/\n/g, '\r\n');
+  await SyncPoller._tick();
+  assert.deepEqual(state.seen, []);
+  await Storage.save(await md('C'));
+});
+
+test('J3: a poll during a save waits for it', async () => {
+  const { Storage, SyncPoller, md } = await setup();
+  await Storage.open();
+  const state = { dirty: false, seen: [] };
+  poller(SyncPoller, state);
+  const text = await md('B');
+  await Promise.all([Storage.save(text), SyncPoller._tick()]);
+  assert.deepEqual(state.seen, []);
+});
+
+test('J3: saving over an external edit is refused, and "keep mine" backs it up', async () => {
+  const { Storage, dir, md } = await setup();
+  await Storage.open();
+  const external = await md('External');
+  dir.files['backlog.md'] = external;
+  const mine = await md('Mine');
+  await assert.rejects(Storage.save(mine), { code: 'conflict' });
+  assert.equal(dir.files['backlog.md'], external);
+  await Storage.save(mine, { force: true });
+  assert.equal(dir.files['backlog.md'], mine);
+  assert.ok(Object.values(dir.backups.files).includes(external));
+});
+
+test('J4: after a read error nothing can be written', async () => {
+  const { Storage, dir, md } = await setup();
+  const before = dir.files['backlog.md'];
+  dir.failRead = 'backlog.md';
+  await assert.rejects(Storage.open(), /disk error/);
+  dir.failRead = null;
+  await assert.rejects(Storage.save(await md('X')), /not loaded/);
+  await assert.rejects(Storage.save(await md('X'), { force: true }), /not loaded/);
+  await assert.rejects(Storage.saveArchive(await md(), await md('X')), /not loaded/);
+  assert.equal(dir.files['backlog.md'], before);
+  await Storage.open(); // retry
+  await Storage.save(await md('X'));
+});
+
+test('J4: a file whose items cannot be read is not treated as empty', async () => {
+  const { Storage, dir, md } = await setup();
+  const good = dir.files['backlog.md'];
+  for (const bad of [good.replace('- [ ]', '* ( )'), 'shopping: milk']) {
+    dir.files['backlog.md'] = bad;
+    await assert.rejects(Storage.open(), /no items could be read/);
+    await assert.rejects(Storage.save(good), /not loaded/);
+  }
+  for (const fine of ['', '# Backlog\n', await md()]) {
+    dir.files['backlog.md'] = fine;
+    await Storage.open();
+  }
+  delete dir.files['backlog.md'];
+  await Storage.open();
+  await Storage.save(good);
+});
+
+test('J4: archive actions need a readable, unchanged archive.md', async () => {
+  const { Storage, dir, md } = await setup(['A', 'B']);
+  dir.files['archive.md'] = await md('Old');
+  await Storage.open();
+  const plan = [await md('A'), await md('Old', 'B')];
+  await assert.rejects(Storage.saveArchive(...plan), /archive.md was not loaded/);
+  dir.failRead = 'archive.md';
+  await assert.rejects(Storage.openArchive(), /disk error/);
+  dir.failRead = null;
+  await assert.rejects(Storage.saveArchive(...plan), /archive.md was not loaded/);
+  await Storage.openArchive();
+  const external = dir.files['archive.md'] = await md('Old', 'External');
+  await assert.rejects(Storage.saveArchive(...plan), { code: 'conflict' });
+  assert.equal(dir.files['archive.md'], external);
+  assert.deepEqual(dir.writes, []);
+});
+
+test('J5: the destination file is written first, so a failure loses nothing', async () => {
+  for (const [method, order] of [['saveArchive', ['archive.md', 'backlog.md']],
+                                 ['restoreFromArchive', ['backlog.md', 'archive.md']]]) {
+    const { Storage, dir, md } = await setup();
+    dir.files['archive.md'] = await md('Old');
+    await Storage.open();
+    await Storage.openArchive();
+    const source = dir.files[order[1]];
+    dir.failWrite = order[1];
+    const contents = [await md('new backlog'), await md('new archive')];
+    await assert.rejects(Storage[method](...contents), /disk full/);
+    assert.deepEqual(dir.writes, [order[0]]);
+    assert.equal(dir.files[order[1]], source);
+    assert.deepEqual([...order].sort(), ['archive.md', 'backlog.md']);
+  }
+});
+
+test('a backend that reports failure makes the save fail', async () => {
+  const { Storage, md } = await setup();
+  const text = await md('A');
+  Storage.backend = { load: async () => ({ content: text }), save: async () => ({ ok: false, error: 'quota' }) };
+  await Storage.open();
+  await assert.rejects(Storage.save(text), /quota/);
+});
