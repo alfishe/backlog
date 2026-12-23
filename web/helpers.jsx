@@ -369,7 +369,8 @@ const MarkdownUtils = {
     let html = md;
 
     // Escape HTML entities first
-    html = html.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    // (quotes too: link and image addresses end up inside attributes)
+    html = html.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
     // Code blocks (``` ... ```) - must be before inline code
     html = html.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) =>
@@ -489,6 +490,18 @@ const MarkdownUtils = {
     return doc.body.textContent || '';
   }
 };
+
+// ---- Links ----
+// The full address of a web or mail link, or null for anything else. Item text can come
+// from imported files, so links like javascript: and file: must never be followed.
+function externalUrl(text) {
+  let url = (text || '').trim();
+  if (/^[\w.-]+(:\d+)?([/?#]|$)/.test(url)) url = 'https://' + url; // example.com/page
+  if (!/^(https?|mailto):/i.test(url)) return null;
+  // Parentheses would end a Markdown link too early.
+  try { return new URL(url).href.replace(/\(/g, '%28').replace(/\)/g, '%29'); }
+  catch { return null; }
+}
 
 // ---- Clipboard utilities for multiple formats ----
 const ClipboardUtils = {
@@ -632,6 +645,6 @@ Object.assign(window, {
   walkTree, findItem, allTags, countAll, countByStatus, filterTree,
   Icon, StatusIcon, ColorStatusIcon, STATUS_COLORS, STATUS_EMOJI, StatusStyleContext,
   PROGRESS_STEPS, snapProgress, progressFor, shouldShowProgress, cycleProgress, ProgressGauge,
-  MarkdownUtils, ClipboardUtils,
+  MarkdownUtils, ClipboardUtils, externalUrl,
   assignIds, newItemId, planArchive, planRestore, insertAtPath
 });

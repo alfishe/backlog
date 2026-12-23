@@ -1121,6 +1121,15 @@ input { font: inherit; color: inherit; }
   font-weight: 500;
 }
 
+.rte-link {
+  display: flex;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--rule);
+}
+.rte-link .text-input { flex: 1; min-width: 0; }
+.rte-link button { flex-shrink: 0; }
+
 .rte-copy-menu {
   position: fixed;
   background: var(--paper);
@@ -2661,7 +2670,8 @@ const MarkdownUtils = {
     let html = md;
 
     // Escape HTML entities first
-    html = html.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    // (quotes too: link and image addresses end up inside attributes)
+    html = html.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
     // Code blocks (``` ... ```) - must be before inline code
     html = html.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) => `<pre class="rte-code-block" data-lang="${lang}"><code>${code.trim()}</code></pre>`);
@@ -2810,6 +2820,21 @@ const MarkdownUtils = {
     return doc.body.textContent || '';
   }
 };
+
+// ---- Links ----
+// The full address of a web or mail link, or null for anything else. Item text can come
+// from imported files, so links like javascript: and file: must never be followed.
+function externalUrl(text) {
+  let url = (text || '').trim();
+  if (/^[\w.-]+(:\d+)?([/?#]|$)/.test(url)) url = 'https://' + url; // example.com/page
+  if (!/^(https?|mailto):/i.test(url)) return null;
+  // Parentheses would end a Markdown link too early.
+  try {
+    return new URL(url).href.replace(/\(/g, '%28').replace(/\)/g, '%29');
+  } catch {
+    return null;
+  }
+}
 
 // ---- Clipboard utilities for multiple formats ----
 const ClipboardUtils = {
@@ -2990,6 +3015,7 @@ Object.assign(window, {
   ProgressGauge,
   MarkdownUtils,
   ClipboardUtils,
+  externalUrl,
   assignIds,
   newItemId,
   planArchive,
@@ -3835,6 +3861,34 @@ const TauriBackend = {
     } catch {
       return {};
     }
+  },
+  // Both resolve to false if the user cancels the save dialog.
+  exportFile(name, content) {
+    return this._call('export_file', {
+      name,
+      content
+    });
+  },
+  exportBackup(name) {
+    return this._call('export_backup', {
+      name
+    });
+  },
+  openExternal(url) {
+    return this._call('open_external', {
+      url
+    });
+  },
+  finishClose(close) {
+    return this._call('finish_close', {
+      close
+    });
+  },
+  // The window stays open until `save` answers. It resolves to true if it may close.
+  onClosing(save) {
+    return window.__TAURI__.event.listen('closing', async () => {
+      this.finishClose(await save().catch(() => false));
+    });
   }
 };
 
@@ -3972,6 +4026,23 @@ const Storage = {
   },
   async getHealthInfo() {
     return this.backend?.getHealthInfo?.() ?? {};
+  },
+  // Save text as a file of the user's choice. Resolves to false if they cancel.
+  async exportFile(name, content, type) {
+    if (this.backend?.exportFile) return this.backend.exportFile(name, content);
+    const url = URL.createObjectURL(new Blob([content], {
+      type
+    }));
+    Object.assign(document.createElement('a'), {
+      href: url,
+      download: name
+    }).click();
+    URL.revokeObjectURL(url);
+    return true;
+  },
+  async openExternal(url) {
+    if (this.backend?.openExternal) return this.backend.openExternal(url);
+    window.open(url, '_blank', 'noopener');
   }
 };
 
@@ -5379,6 +5450,8 @@ function RichTextEditor({
   const toolbarRef = useRefD(null);
   const isEditingRef = useRefD(false);
   const prevValueRef = useRefD(value);
+  const [linkUrl, setLinkUrl] = useStateD(null); // text of the link field; null when it is hidden
+  const linkRangeRef = useRefD(null);
 
   // Initialize editor content only when value changes externally (not from our own edits)
   useEffectD(() => {
@@ -5390,6 +5463,12 @@ function RichTextEditor({
         prevValueRef.current = value;
       }
     }
+  }, [value, isExpanded]);
+
+  // The dialog sets the text just after it opens. Without this the field looks empty,
+  // and typing there would replace the existing text.
+  useEffectD(() => {
+    if (value) setIsExpanded(true);
   }, [value]);
   const handleInput = useCallbackD(() => {
     if (editorRef.current) {
@@ -5457,9 +5536,26 @@ function RichTextEditor({
     }
   }, [execCmd]);
   const insertLink = useCallbackD(() => {
-    const url = prompt('Enter URL:');
-    if (url) execCmd('createLink', url);
-  }, [execCmd]);
+    // The link field takes the focus, so remember what was selected.
+    const sel = window.getSelection();
+    const inside = sel.rangeCount > 0 && editorRef.current?.contains(sel.anchorNode);
+    linkRangeRef.current = inside ? sel.getRangeAt(0).cloneRange() : null;
+    setLinkUrl('');
+  }, []);
+  const closeLink = () => {
+    setLinkUrl(null);
+    editorRef.current?.focus();
+    if (!linkRangeRef.current) return;
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(linkRangeRef.current);
+  };
+  const applyLink = () => {
+    const url = externalUrl(linkUrl);
+    if (!url) return;
+    closeLink();
+    execCmd('createLink', url);
+  };
   const insertImage = useCallbackD(() => {
     const input = document.createElement('input');
     input.type = 'file';
@@ -5749,7 +5845,36 @@ function RichTextEditor({
     strokeWidth: "1.5",
     strokeLinecap: "round",
     strokeLinejoin: "round"
-  })))), showCopyMenu && /*#__PURE__*/React.createElement("div", {
+  })))), linkUrl !== null && /*#__PURE__*/React.createElement("div", {
+    className: "rte-link"
+  }, /*#__PURE__*/React.createElement("input", {
+    className: "text-input",
+    autoFocus: true,
+    value: linkUrl,
+    "aria-label": "Link address",
+    placeholder: "https://example.com",
+    onChange: e => setLinkUrl(e.target.value),
+    onKeyDown: e => {
+      // Keep Enter and Escape from saving or closing the whole dialog.
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        applyLink();
+      }
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        closeLink();
+      }
+    }
+  }), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn-secondary",
+    onClick: closeLink
+  }, "Cancel"), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn-primary",
+    disabled: !externalUrl(linkUrl),
+    onClick: applyLink
+  }, "Insert link")), showCopyMenu && /*#__PURE__*/React.createElement("div", {
     className: "rte-copy-menu",
     style: {
       left: copyMenuPos.x,
@@ -7394,7 +7519,7 @@ function buildEmptyData() {
   };
 }
 function App() {
-  const [data, setData] = useStateMain(buildEmptyData);
+  const [data, renderData] = useStateMain(buildEmptyData);
   const [storageMode, setStorageMode] = useStateMain('local'); // 'api' | 'direct' | 'local'
   const [isLoading, setIsLoading] = useStateMain(true);
   const [view, setView] = useStateMain('backlog');
@@ -7440,12 +7565,16 @@ function App() {
   const latestData = useRefMain(data);
   const latestExpandedMap = useRefMain(expandedMap);
   const isDirtyRef = useRefMain(false);
-  const saveTimerRef = useRefMain(null);
+  const saveTimerRef = useRefMain(null); // set while a save is due
+  const saveRequestRef = useRefMain({}); // label and options of the last triggerSave
   const editSeqRef = useRefMain(0); // tells whether edits arrived during a save
+  const writingRef = useRefMain(Promise.resolve());
 
-  useEffectMain(() => {
-    latestData.current = data;
-  }, [data]);
+  // The ref changes at once, not after rendering: closing the app can save right away.
+  const setData = next => {
+    latestData.current = typeof next === 'function' ? next(latestData.current) : next;
+    renderData(latestData.current);
+  };
   useEffectMain(() => {
     latestExpandedMap.current = expandedMap;
   }, [expandedMap]);
@@ -7474,6 +7603,7 @@ function App() {
       try {
         const mode = await Storage.detect();
         setStorageMode(mode);
+        await Storage.backend?.onClosing?.(handleClosing);
         if (mode === 'local') {
           setIsLoading(false);
           return;
@@ -7534,7 +7664,7 @@ function App() {
     }
     const newData = await show(parsed);
     if (isCancelled?.()) return;
-    clearTimeout(saveTimerRef.current); // a pending save would hold the data being replaced
+    cancelSave(); // a pending save would hold the data being replaced
     isDirtyRef.current = false;
     setData(newData);
     setLoadError(null);
@@ -7594,55 +7724,136 @@ function App() {
   // ---- Real async save ----
   const triggerSave = (label, options) => {
     isDirtyRef.current = true;
-    const seq = ++editSeqRef.current;
+    editSeqRef.current++;
+    saveRequestRef.current = {
+      label,
+      options
+    };
     setSaveState(prev => ({
       ...prev,
       status: 'saving'
     }));
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = setTimeout(async () => {
-      const d = latestData.current;
-      const em = latestExpandedMap.current;
-      let warning;
-      try {
-        if (Storage.mode !== 'local') {
-          const content = await Parser.serialize({
-            entries: d.entries,
-            history: d.history
-          });
-          ({
-            warning
-          } = await Storage.save(content, options));
-        }
-        saveLocalState(em, tweaks);
-        if (seq !== editSeqRef.current) return; // edited while saving: the next save is already due
-        isDirtyRef.current = false;
-        const now = new Date().toISOString();
-        setSaveState({
-          status: 'saved',
-          lastSaved: now
-        });
-        setData(prev => ({
-          ...prev,
-          health: {
-            ...prev.health,
-            lastSave: now
-          },
-          meta: {
-            ...prev.meta,
-            saved: now
-          }
-        }));
-        if (warning) showToast(warning, 'warn');else if (label) showToast(label);
-      } catch (e) {
-        setSaveState(prev => ({
-          ...prev,
-          status: 'error'
-        }));
-        if (e.code === 'conflict') askConflict();else showToast('Save failed: ' + e.message, 'err');
-      }
-    }, 600);
+    cancelSave();
+    saveTimerRef.current = setTimeout(saveNow, 600);
   };
+  const cancelSave = () => {
+    clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = null;
+  };
+
+  // Saves and archive moves run one at a time, so that none writes outdated data.
+  const oneAtATime = fn => writingRef.current = writingRef.current.then(fn, fn);
+
+  // Save the unsaved edits, if any, without waiting for the timer.
+  // Resolves to the error if that fails; the user has been told about it.
+  const saveNow = () => oneAtATime(async () => {
+    cancelSave();
+    if (!isDirtyRef.current) return null;
+    const seq = editSeqRef.current;
+    const {
+      label,
+      options
+    } = saveRequestRef.current;
+    const d = latestData.current;
+    let warning;
+    try {
+      if (Storage.mode !== 'local') {
+        const content = await Parser.serialize({
+          entries: d.entries,
+          history: d.history
+        });
+        ({
+          warning
+        } = await Storage.save(content, options));
+      }
+      if (seq !== editSeqRef.current) return null; // edited while saving: the next save is already due
+      isDirtyRef.current = false;
+      const now = new Date().toISOString();
+      setSaveState({
+        status: 'saved',
+        lastSaved: now
+      });
+      setData(prev => ({
+        ...prev,
+        health: {
+          ...prev.health,
+          lastSave: now
+        },
+        meta: {
+          ...prev.meta,
+          saved: now
+        }
+      }));
+      if (warning) showToast(warning, 'warn');else if (label) showToast(label);
+      return null;
+    } catch (e) {
+      setSaveState(prev => ({
+        ...prev,
+        status: 'error'
+      }));
+      if (e.code === 'conflict') askConflict();else showToast('Save failed: ' + e.message, 'err');
+      return e;
+    }
+  });
+
+  // The desktop window is about to close. Resolves to true if nothing would be lost.
+  const handleClosing = async () => {
+    await writingRef.current;
+    let error = null;
+    while (isDirtyRef.current && !error) error = await saveNow();
+    if (error && error.code !== 'conflict') {
+      setConfirm({
+        title: 'Your last changes are not saved',
+        message: error.message,
+        danger: true,
+        confirmLabel: 'Close without saving',
+        onConfirm: () => Storage.backend.finishClose(true)
+      });
+    }
+    return !error;
+  };
+
+  // Leaving the window is a good moment to save: some ways of quitting cannot be held.
+  useEffectMain(() => {
+    const save = () => {
+      if (saveTimerRef.current) saveNow();
+    };
+    const onHide = () => {
+      if (document.visibilityState === 'hidden') save();
+    };
+    const onUnload = e => {
+      if (!isDirtyRef.current || Storage.mode === 'desktop') return; // held by handleClosing there
+      save();
+      e.preventDefault(); // the browser asks the user to stay
+    };
+    window.addEventListener('blur', save);
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      window.removeEventListener('blur', save);
+      document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('beforeunload', onUnload);
+    };
+  }, []);
+
+  // Links in item text never replace the app. In the editor a plain click only places
+  // the cursor, so there a link needs Ctrl or Cmd.
+  useEffectMain(() => {
+    const onClick = e => {
+      const link = e.target.closest?.('a[href]');
+      if (!link || e.button === 2) return;
+      e.preventDefault();
+      if (link.isContentEditable && !e.ctrlKey && !e.metaKey) return;
+      const url = externalUrl(link.getAttribute('href'));
+      if (!url) showToast('This link cannot be opened', 'warn');else Storage.openExternal(url).catch(err => showToast('Link not opened: ' + err.message, 'err'));
+    };
+    document.addEventListener('click', onClick);
+    document.addEventListener('auxclick', onClick);
+    return () => {
+      document.removeEventListener('click', onClick);
+      document.removeEventListener('auxclick', onClick);
+    };
+  }, []);
 
   // The file changed on disk while there are unsaved edits: the user picks a version.
   const askConflict = () => setConfirm({
@@ -7948,8 +8159,10 @@ function App() {
   // ---- Keyboard shortcuts ----
   useEffectMain(() => {
     const onKey = e => {
-      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
-      if (e.key === '/' && !e.metaKey) {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable) return;
+      if (document.querySelector('[role=dialog]')) return;
+      if (e.key === '/') {
         e.preventDefault();
         document.querySelector('.search-input')?.focus();
       }
@@ -7986,7 +8199,7 @@ function App() {
         setConfirm(null);
         try {
           if (Storage.mode !== 'local') {
-            clearTimeout(saveTimerRef.current);
+            cancelSave();
             const result = await Storage.restoreBackup(b.name);
             if (!result.ok) throw new Error(result.error || 'Restore failed');
             await loadBacklog();
@@ -8043,8 +8256,8 @@ function App() {
 
   // Archive or restore. Both files are read again first, so that nothing is written
   // over a file that could not be read or that changed on disk.
-  const moveItems = async (makePlan, write, action, details) => {
-    clearTimeout(saveTimerRef.current); // this write includes any pending edits
+  const moveItems = (makePlan, write, action, details) => oneAtATime(async () => {
+    cancelSave(); // this write includes any pending edits
     const seq = editSeqRef.current;
     try {
       const archived = await Storage.openArchive();
@@ -8098,7 +8311,7 @@ function App() {
     }
     if (isDirtyRef.current) triggerSave();
     return null;
-  };
+  });
   const plural = n => `${n} item${n > 1 ? 's' : ''}`;
   const handleArchiveItems = async ids => {
     const today = new Date().toISOString().slice(0, 10);
@@ -8306,8 +8519,14 @@ function App() {
     },
     onRestore: handleRestore,
     onChangeFolder: storageMode === 'desktop' ? handleConnect : null,
-    onDownloadBackup: name => {
-      if (Storage.mode === 'api') {
+    onDownloadBackup: async name => {
+      if (Storage.mode === 'desktop') {
+        try {
+          if (await Storage.backend.exportBackup(name)) showToast('Backup exported');
+        } catch (e) {
+          showToast('Export failed: ' + e.message, 'err');
+        }
+      } else if (Storage.mode === 'api') {
         const a = document.createElement('a');
         a.href = `/api/backups/${encodeURIComponent(name)}`;
         a.download = name;
@@ -8345,11 +8564,12 @@ function App() {
     data: data,
     storageMode: storageMode,
     onClose: () => setImportExportOpen(false),
-    onImport: handleImport
+    onImport: handleImport,
+    showToast: showToast
   }), toast && /*#__PURE__*/React.createElement("div", {
     className: `toast ${toast.kind}`
   }, /*#__PURE__*/React.createElement(Icon, {
-    name: "check",
+    name: toast.kind === 'ok' ? 'check' : 'warn',
     size: 12
   }), " ", toast.msg), /*#__PURE__*/React.createElement(TweaksPanel, {
     title: "Tweaks"
@@ -8619,7 +8839,8 @@ function ImportExportDialog({
   data,
   storageMode,
   onClose,
-  onImport
+  onImport,
+  showToast
 }) {
   const {
     useState: useStateD,
@@ -8674,17 +8895,12 @@ function ImportExportDialog({
     setCopied(true);
     setTimeout(() => setCopied(false), 1400);
   };
-  const downloadFile = () => {
-    const blob = new Blob([currentContent], {
-      type: mimeType
-    });
-    const url = URL.createObjectURL(blob);
-    const a = Object.assign(document.createElement('a'), {
-      href: url,
-      download: filename
-    });
-    a.click();
-    URL.revokeObjectURL(url);
+  const downloadFile = async () => {
+    try {
+      if (await Storage.exportFile(filename, currentContent, mimeType)) showToast(`Exported ${filename}`);
+    } catch (e) {
+      showToast('Export failed: ' + e.message, 'err');
+    }
   };
   const handleFileInput = async e => {
     const file = e.target.files?.[0];
@@ -8694,20 +8910,24 @@ function ImportExportDialog({
       const text = await file.text();
       let entries, history;
       if (file.name.endsWith('.json')) {
-        const obj = JSON.parse(text);
-        entries = obj.entries || [];
-        history = obj.history || [];
+        ({
+          entries,
+          history
+        } = JSON.parse(text));
       } else {
-        const parsed = await Parser.parse(text);
-        entries = parsed.entries;
-        history = parsed.history;
+        ({
+          entries,
+          history
+        } = await Parser.parse(text));
       }
+      // Importing replaces the whole backlog, so never do it with nothing.
+      if (!Array.isArray(entries) || !entries.length) throw new Error(`no items found in ${file.name}`);
       onImport({
         entries,
         history
       });
     } catch (err) {
-      alert('Import failed: ' + err.message);
+      showToast('Import failed: ' + err.message, 'err');
     }
   };
   return /*#__PURE__*/React.createElement(Dialog, {

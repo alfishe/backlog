@@ -43,7 +43,7 @@ function buildEmptyData() {
 }
 
 function App() {
-  const [data, setData]             = useStateMain(buildEmptyData);
+  const [data, renderData]          = useStateMain(buildEmptyData);
   const [storageMode, setStorageMode] = useStateMain('local'); // 'api' | 'direct' | 'local'
   const [isLoading, setIsLoading]   = useStateMain(true);
   const [view, setView]             = useStateMain('backlog');
@@ -66,10 +66,17 @@ function App() {
   const latestData        = useRefMain(data);
   const latestExpandedMap = useRefMain(expandedMap);
   const isDirtyRef        = useRefMain(false);
-  const saveTimerRef      = useRefMain(null);
+  const saveTimerRef      = useRefMain(null); // set while a save is due
+  const saveRequestRef    = useRefMain({});   // label and options of the last triggerSave
   const editSeqRef        = useRefMain(0); // tells whether edits arrived during a save
+  const writingRef        = useRefMain(Promise.resolve());
 
-  useEffectMain(() => { latestData.current = data; },         [data]);
+  // The ref changes at once, not after rendering: closing the app can save right away.
+  const setData = (next) => {
+    latestData.current = typeof next === 'function' ? next(latestData.current) : next;
+    renderData(latestData.current);
+  };
+
   useEffectMain(() => { latestExpandedMap.current = expandedMap; }, [expandedMap]);
 
   useEffectMain(() => {
@@ -101,6 +108,7 @@ function App() {
       try {
         const mode = await Storage.detect();
         setStorageMode(mode);
+        await Storage.backend?.onClosing?.(handleClosing);
 
         if (mode === 'local') { setIsLoading(false); return; }
 
@@ -153,7 +161,7 @@ function App() {
     const newData = await show(parsed);
     if (isCancelled?.()) return;
 
-    clearTimeout(saveTimerRef.current); // a pending save would hold the data being replaced
+    cancelSave(); // a pending save would hold the data being replaced
     isDirtyRef.current = false;
     setData(newData);
     setLoadError(null);
@@ -204,38 +212,110 @@ function App() {
   // ---- Real async save ----
   const triggerSave = (label, options) => {
     isDirtyRef.current = true;
-    const seq = ++editSeqRef.current;
+    editSeqRef.current++;
+    saveRequestRef.current = { label, options };
     setSaveState(prev => ({ ...prev, status: 'saving' }));
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-
-    saveTimerRef.current = setTimeout(async () => {
-      const d  = latestData.current;
-      const em = latestExpandedMap.current;
-      let warning;
-      try {
-        if (Storage.mode !== 'local') {
-          const content = await Parser.serialize({ entries: d.entries, history: d.history });
-          ({ warning } = await Storage.save(content, options));
-        }
-        saveLocalState(em, tweaks);
-        if (seq !== editSeqRef.current) return; // edited while saving: the next save is already due
-        isDirtyRef.current = false;
-        const now = new Date().toISOString();
-        setSaveState({ status: 'saved', lastSaved: now });
-        setData(prev => ({
-          ...prev,
-          health: { ...prev.health, lastSave: now },
-          meta:   { ...prev.meta,   saved: now },
-        }));
-        if (warning) showToast(warning, 'warn');
-        else if (label) showToast(label);
-      } catch (e) {
-        setSaveState(prev => ({ ...prev, status: 'error' }));
-        if (e.code === 'conflict') askConflict();
-        else showToast('Save failed: ' + e.message, 'err');
-      }
-    }, 600);
+    cancelSave();
+    saveTimerRef.current = setTimeout(saveNow, 600);
   };
+
+  const cancelSave = () => {
+    clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = null;
+  };
+
+  // Saves and archive moves run one at a time, so that none writes outdated data.
+  const oneAtATime = (fn) => (writingRef.current = writingRef.current.then(fn, fn));
+
+  // Save the unsaved edits, if any, without waiting for the timer.
+  // Resolves to the error if that fails; the user has been told about it.
+  const saveNow = () => oneAtATime(async () => {
+    cancelSave();
+    if (!isDirtyRef.current) return null;
+    const seq = editSeqRef.current;
+    const { label, options } = saveRequestRef.current;
+    const d = latestData.current;
+    let warning;
+    try {
+      if (Storage.mode !== 'local') {
+        const content = await Parser.serialize({ entries: d.entries, history: d.history });
+        ({ warning } = await Storage.save(content, options));
+      }
+      if (seq !== editSeqRef.current) return null; // edited while saving: the next save is already due
+      isDirtyRef.current = false;
+      const now = new Date().toISOString();
+      setSaveState({ status: 'saved', lastSaved: now });
+      setData(prev => ({
+        ...prev,
+        health: { ...prev.health, lastSave: now },
+        meta:   { ...prev.meta,   saved: now },
+      }));
+      if (warning) showToast(warning, 'warn');
+      else if (label) showToast(label);
+      return null;
+    } catch (e) {
+      setSaveState(prev => ({ ...prev, status: 'error' }));
+      if (e.code === 'conflict') askConflict();
+      else showToast('Save failed: ' + e.message, 'err');
+      return e;
+    }
+  });
+
+  // The desktop window is about to close. Resolves to true if nothing would be lost.
+  const handleClosing = async () => {
+    await writingRef.current;
+    let error = null;
+    while (isDirtyRef.current && !error) error = await saveNow();
+    if (error && error.code !== 'conflict') {
+      setConfirm({
+        title:   'Your last changes are not saved',
+        message: error.message,
+        danger:  true,
+        confirmLabel: 'Close without saving',
+        onConfirm: () => Storage.backend.finishClose(true),
+      });
+    }
+    return !error;
+  };
+
+  // Leaving the window is a good moment to save: some ways of quitting cannot be held.
+  useEffectMain(() => {
+    const save = () => { if (saveTimerRef.current) saveNow(); };
+    const onHide = () => { if (document.visibilityState === 'hidden') save(); };
+    const onUnload = (e) => {
+      if (!isDirtyRef.current || Storage.mode === 'desktop') return; // held by handleClosing there
+      save();
+      e.preventDefault(); // the browser asks the user to stay
+    };
+    window.addEventListener('blur', save);
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      window.removeEventListener('blur', save);
+      document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('beforeunload', onUnload);
+    };
+  }, []);
+
+  // Links in item text never replace the app. In the editor a plain click only places
+  // the cursor, so there a link needs Ctrl or Cmd.
+  useEffectMain(() => {
+    const onClick = (e) => {
+      const link = e.target.closest?.('a[href]');
+      if (!link || e.button === 2) return;
+      e.preventDefault();
+      if (link.isContentEditable && !e.ctrlKey && !e.metaKey) return;
+      const url = externalUrl(link.getAttribute('href'));
+      if (!url) showToast('This link cannot be opened', 'warn');
+      else Storage.openExternal(url).catch(err => showToast('Link not opened: ' + err.message, 'err'));
+    };
+    document.addEventListener('click', onClick);
+    document.addEventListener('auxclick', onClick);
+    return () => {
+      document.removeEventListener('click', onClick);
+      document.removeEventListener('auxclick', onClick);
+    };
+  }, []);
 
   // The file changed on disk while there are unsaved edits: the user picks a version.
   const askConflict = () => setConfirm({
@@ -453,8 +533,10 @@ function App() {
   // ---- Keyboard shortcuts ----
   useEffectMain(() => {
     const onKey = (e) => {
-      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
-      if (e.key === '/' && !e.metaKey) { e.preventDefault(); document.querySelector('.search-input')?.focus(); }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable) return;
+      if (document.querySelector('[role=dialog]')) return;
+      if (e.key === '/') { e.preventDefault(); document.querySelector('.search-input')?.focus(); }
       if (e.key === 'g') setView('backlog');
       if (e.key === 'a') setView('admin');
       if (e.key === 'n') onMutate.addRoot();
@@ -488,7 +570,7 @@ function App() {
         setConfirm(null);
         try {
           if (Storage.mode !== 'local') {
-            clearTimeout(saveTimerRef.current);
+            cancelSave();
             const result = await Storage.restoreBackup(b.name);
             if (!result.ok) throw new Error(result.error || 'Restore failed');
             await loadBacklog();
@@ -531,8 +613,8 @@ function App() {
 
   // Archive or restore. Both files are read again first, so that nothing is written
   // over a file that could not be read or that changed on disk.
-  const moveItems = async (makePlan, write, action, details) => {
-    clearTimeout(saveTimerRef.current); // this write includes any pending edits
+  const moveItems = (makePlan, write, action, details) => oneAtATime(async () => {
+    cancelSave(); // this write includes any pending edits
     const seq = editSeqRef.current;
     try {
       const archived = await Storage.openArchive();
@@ -566,7 +648,7 @@ function App() {
     }
     if (isDirtyRef.current) triggerSave();
     return null;
-  };
+  });
 
   const plural = (n) => `${n} item${n > 1 ? 's' : ''}`;
 
@@ -765,8 +847,11 @@ function App() {
           }}
           onRestore={handleRestore}
           onChangeFolder={storageMode === 'desktop' ? handleConnect : null}
-          onDownloadBackup={(name) => {
-            if (Storage.mode === 'api') {
+          onDownloadBackup={async (name) => {
+            if (Storage.mode === 'desktop') {
+              try { if (await Storage.backend.exportBackup(name)) showToast('Backup exported'); }
+              catch (e) { showToast('Export failed: ' + e.message, 'err'); }
+            } else if (Storage.mode === 'api') {
               const a = document.createElement('a');
               a.href     = `/api/backups/${encodeURIComponent(name)}`;
               a.download = name;
@@ -809,10 +894,11 @@ function App() {
         storageMode={storageMode}
         onClose={() => setImportExportOpen(false)}
         onImport={handleImport}
+        showToast={showToast}
       />
 
       {toast && (
-        <div className={`toast ${toast.kind}`}><Icon name="check" size={12}/> {toast.msg}</div>
+        <div className={`toast ${toast.kind}`}><Icon name={toast.kind === 'ok' ? 'check' : 'warn'} size={12}/> {toast.msg}</div>
       )}
 
       <TweaksPanel title="Tweaks">
@@ -963,7 +1049,7 @@ function Header({ view, setView, saveState, saveLabel, storageMode, searchValue,
 }
 
 // ----- Import / Export dialog -----
-function ImportExportDialog({ open, data, storageMode, onClose, onImport }) {
+function ImportExportDialog({ open, data, storageMode, onClose, onImport, showToast }) {
   const { useState: useStateD, useEffect: useEffectD, useRef: useRefD } = React;
   const [tab, setTab]         = useStateD('md');
   const [copied, setCopied]   = useStateD(false);
@@ -1003,12 +1089,9 @@ function ImportExportDialog({ open, data, storageMode, onClose, onImport }) {
     setTimeout(() => setCopied(false), 1400);
   };
 
-  const downloadFile = () => {
-    const blob = new Blob([currentContent], { type: mimeType });
-    const url  = URL.createObjectURL(blob);
-    const a    = Object.assign(document.createElement('a'), { href: url, download: filename });
-    a.click();
-    URL.revokeObjectURL(url);
+  const downloadFile = async () => {
+    try { if (await Storage.exportFile(filename, currentContent, mimeType)) showToast(`Exported ${filename}`); }
+    catch (e) { showToast('Export failed: ' + e.message, 'err'); }
   };
 
   const handleFileInput = async (e) => {
@@ -1019,17 +1102,15 @@ function ImportExportDialog({ open, data, storageMode, onClose, onImport }) {
       const text = await file.text();
       let entries, history;
       if (file.name.endsWith('.json')) {
-        const obj = JSON.parse(text);
-        entries = obj.entries || [];
-        history = obj.history || [];
+        ({ entries, history } = JSON.parse(text));
       } else {
-        const parsed = await Parser.parse(text);
-        entries = parsed.entries;
-        history = parsed.history;
+        ({ entries, history } = await Parser.parse(text));
       }
+      // Importing replaces the whole backlog, so never do it with nothing.
+      if (!Array.isArray(entries) || !entries.length) throw new Error(`no items found in ${file.name}`);
       onImport({ entries, history });
     } catch (err) {
-      alert('Import failed: ' + err.message);
+      showToast('Import failed: ' + err.message, 'err');
     }
   };
 

@@ -1109,6 +1109,15 @@ input { font: inherit; color: inherit; }
   font-weight: 500;
 }
 
+.rte-link {
+  display: flex;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--rule);
+}
+.rte-link .text-input { flex: 1; min-width: 0; }
+.rte-link button { flex-shrink: 0; }
+
 .rte-copy-menu {
   position: fixed;
   background: var(--paper);

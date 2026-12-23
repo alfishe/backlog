@@ -706,6 +706,20 @@ const TauriBackend = {
   async getHealthInfo() {
     try { return await this._call('health'); } catch { return {}; }
   },
+
+  // Both resolve to false if the user cancels the save dialog.
+  exportFile(name, content) { return this._call('export_file', { name, content }); },
+  exportBackup(name)        { return this._call('export_backup', { name }); },
+
+  openExternal(url)  { return this._call('open_external', { url }); },
+  finishClose(close) { return this._call('finish_close', { close }); },
+
+  // The window stays open until `save` answers. It resolves to true if it may close.
+  onClosing(save) {
+    return window.__TAURI__.event.listen('closing', async () => {
+      this.finishClose(await save().catch(() => false));
+    });
+  },
 };
 
 // ---- Storage — detect backend and delegate ----
@@ -836,6 +850,20 @@ const Storage = {
   async listBackups()       { return this.backend?.listBackups()     ?? []; },
   restoreBackup(name)       { return this._exclusive(() => this.backend.restoreBackup(name)); },
   async getHealthInfo()     { return this.backend?.getHealthInfo?.() ?? {}; },
+
+  // Save text as a file of the user's choice. Resolves to false if they cancel.
+  async exportFile(name, content, type) {
+    if (this.backend?.exportFile) return this.backend.exportFile(name, content);
+    const url = URL.createObjectURL(new Blob([content], { type }));
+    Object.assign(document.createElement('a'), { href: url, download: name }).click();
+    URL.revokeObjectURL(url);
+    return true;
+  },
+
+  async openExternal(url) {
+    if (this.backend?.openExternal) return this.backend.openExternal(url);
+    window.open(url, '_blank', 'noopener');
+  },
 };
 
 // Compare file text, ignoring line endings and the time in the integrity marker.

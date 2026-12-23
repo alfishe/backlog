@@ -186,15 +186,19 @@ impl Store {
         backups::list(&self.backups_dir())
     }
 
-    /// Put a backup back in place. The current file is backed up first, even if it is
-    /// damaged, so this also works when backlog.md cannot be loaded.
-    pub fn restore_backup(&self, name: &str) -> Result<Saved> {
-        let mut seen = self.lock();
+    pub fn read_backup(&self, name: &str) -> Result<String> {
         if backups::timestamp(name).is_none() {
             return Err(Error::Denied(format!("{name} is not a backup name")));
         }
         let path = self.backups_dir().join(name);
-        let content = fs::read_to_string(&path).map_err(|e| Error::io(&path, e))?;
+        fs::read_to_string(&path).map_err(|e| Error::io(&path, e))
+    }
+
+    /// Put a backup back in place. The current file is backed up first, even if it is
+    /// damaged, so this also works when backlog.md cannot be loaded.
+    pub fn restore_backup(&self, name: &str) -> Result<Saved> {
+        let mut seen = self.lock();
+        let content = self.read_backup(name)?;
         let current = self.path(Doc::Backlog);
         match fs::read(&current) {
             Ok(bytes) => backups::write(&self.backups_dir(), &bytes)?,

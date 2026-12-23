@@ -10,7 +10,7 @@ const web = path.join(__dirname, '..');
 function loadApp(globals = {}) {
   const noTimer = () => 0; // polling is driven by the tests
   const ctx = {
-    console, crypto, structuredClone, TextEncoder, AbortController, setTimeout, clearTimeout,
+    console, crypto, structuredClone, URL, TextEncoder, AbortController, setTimeout, clearTimeout,
     setInterval: noTimer, clearInterval: noTimer,
     React: { createContext: () => ({}) }, location: { protocol: 'file:' }, navigator: {},
     ...globals,

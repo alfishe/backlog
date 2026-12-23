@@ -73,7 +73,7 @@ covered by E4, E6 and the manual checklist.
 | G28 | Backups keep everything for 7 days | New retention rule, and only the end of each file is read when listing; moved here from phase 4 for the desktop app. `server.py` still has the old rule | | S4 |
 | G21 | Google Fonts | Leave them out of the desktop build; moved here from phase 3 | T7 | B1 |
 
-### Phase 3: desktop behavior
+### Phase 3: desktop behavior (done)
 
 | ID | Today | Change | Fixes | Tests |
 |----|-------|--------|-------|-------|
@@ -83,6 +83,15 @@ covered by E4, E6 and the manual checklist.
 | G19 | Drag and drop breaks on Windows | `dragDropEnabled: false` | T4 | E6 |
 | G20 | No security policy | CSP, navigation lock, minimal capabilities | | E7 |
 | G22 | Two copies could run | Second start focuses the first window | | E8 |
+| G40 | "Details" looked empty when an item with notes was opened first, and typing there replaced the notes | Show the text once it is set | | E4 |
+| G41 | `n` typed in "Details" replaced the open item with a new, empty one | No shortcuts while editing or in a dialog | | E4 |
+| G42 | A quote in a link address could add an event handler | Escape quotes | | E7 |
+| G43 | Importing a file without items replaced the backlog with nothing | Refuse it with a message | | E4 |
+
+G40 to G43 are old bugs in the shared page, found while writing the tests.
+
+Not tested automatically: the system dialogs, and drag and drop with a real mouse on
+macOS and Windows. Both are in the manual checklist.
 
 ### Phase 4: large backlogs
 

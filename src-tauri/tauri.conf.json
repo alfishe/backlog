@@ -8,6 +8,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
+        "create": false,
         "title": "Personal Backlog",
         "width": 1200,
         "height": 800,

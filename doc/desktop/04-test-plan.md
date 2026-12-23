@@ -55,8 +55,17 @@ S3 proves safety against an app crash. It does not simulate power loss.
 
 ## 4. End-to-end tests
 
-WebdriverIO with `@wdio/tauri-service`, which supports all three systems. Its helper
-plugin is compiled only into test builds, and B3 checks that releases do not have it.
+The tests in `src-tauri/e2e` run with `node --test`. Test builds (cargo feature `e2e`)
+contain `tauri-plugin-wdio-webdriver`, a WebDriver server that works on all three
+systems. It is plain HTTP, so a small driver of our own is enough, and WebdriverIO
+itself is not needed. Our driver can also close, restart and start the app twice.
+B3 checks that releases do not contain the server.
+
+```bash
+(cd web && npm run build:desktop)
+(cd src-tauri && cargo build --features e2e)
+node --test src-tauri/e2e/app.test.js   # E2E_HIDDEN=1 keeps the windows hidden
+```
 
 | ID | Test |
 |----|------|
@@ -70,7 +79,8 @@ plugin is compiled only into test builds, and B3 checks that releases do not hav
 | E8 | A second start focuses the first window |
 
 System dialogs cannot be driven reliably, so test builds take the folder from an
-environment variable. The real dialogs are in the manual checklist.
+environment variable, export to a test folder, and write opened links to a file.
+E6 uses scripted drag events. The real ones are in the manual checklist.
 
 ## 5. Memory, threads and crashes
 
@@ -144,6 +154,8 @@ On clean macOS (Intel and Apple Silicon), Windows 10 and 11, and Ubuntu 22.04 an
 
 - [ ] First start, including the macOS and Windows security warnings
 - [ ] Folder dialog and export dialog
+- [ ] Reorder by drag and drop with a mouse
+- [ ] Open a web link from an item
 - [ ] Quit from the Dock, log out, and shut down during an edit
 - [ ] Copy as HTML into a word processor
 - [ ] Light and dark theme, 100% and 200% scaling, small window

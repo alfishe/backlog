@@ -11,6 +11,8 @@ function RichTextEditor({ value, onChange, placeholder = "Add details...", colla
   const toolbarRef = useRefD(null);
   const isEditingRef = useRefD(false);
   const prevValueRef = useRefD(value);
+  const [linkUrl, setLinkUrl] = useStateD(null); // text of the link field; null when it is hidden
+  const linkRangeRef = useRefD(null);
 
   // Initialize editor content only when value changes externally (not from our own edits)
   useEffectD(() => {
@@ -22,7 +24,11 @@ function RichTextEditor({ value, onChange, placeholder = "Add details...", colla
         prevValueRef.current = value;
       }
     }
-  }, [value]);
+  }, [value, isExpanded]);
+
+  // The dialog sets the text just after it opens. Without this the field looks empty,
+  // and typing there would replace the existing text.
+  useEffectD(() => { if (value) setIsExpanded(true); }, [value]);
 
   const handleInput = useCallbackD(() => {
     if (editorRef.current) {
@@ -82,9 +88,28 @@ function RichTextEditor({ value, onChange, placeholder = "Add details...", colla
   }, [execCmd]);
 
   const insertLink = useCallbackD(() => {
-    const url = prompt('Enter URL:');
-    if (url) execCmd('createLink', url);
-  }, [execCmd]);
+    // The link field takes the focus, so remember what was selected.
+    const sel = window.getSelection();
+    const inside = sel.rangeCount > 0 && editorRef.current?.contains(sel.anchorNode);
+    linkRangeRef.current = inside ? sel.getRangeAt(0).cloneRange() : null;
+    setLinkUrl('');
+  }, []);
+
+  const closeLink = () => {
+    setLinkUrl(null);
+    editorRef.current?.focus();
+    if (!linkRangeRef.current) return;
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(linkRangeRef.current);
+  };
+
+  const applyLink = () => {
+    const url = externalUrl(linkUrl);
+    if (!url) return;
+    closeLink();
+    execCmd('createLink', url);
+  };
 
   const insertImage = useCallbackD(() => {
     const input = document.createElement('input');
@@ -186,6 +211,20 @@ function RichTextEditor({ value, onChange, placeholder = "Add details...", colla
           <svg width="8" height="8" viewBox="0 0 10 10"><polyline points="2,4 5,7 8,4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>
         </button>
       </div>
+      {linkUrl !== null && (
+        <div className="rte-link">
+          <input className="text-input" autoFocus value={linkUrl} aria-label="Link address"
+            placeholder="https://example.com"
+            onChange={(e) => setLinkUrl(e.target.value)}
+            onKeyDown={(e) => {
+              // Keep Enter and Escape from saving or closing the whole dialog.
+              if (e.key === 'Enter')  { e.preventDefault(); applyLink(); }
+              if (e.key === 'Escape') { e.stopPropagation(); closeLink(); }
+            }}/>
+          <button type="button" className="btn-secondary" onClick={closeLink}>Cancel</button>
+          <button type="button" className="btn-primary" disabled={!externalUrl(linkUrl)} onClick={applyLink}>Insert link</button>
+        </div>
+      )}
       {showCopyMenu && (
         <div className="rte-copy-menu" style={{ left: copyMenuPos.x, top: copyMenuPos.y }}>
           <button type="button" onClick={() => copyAs('html')}>Copy for Docs/Word</button>

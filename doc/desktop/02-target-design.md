@@ -47,6 +47,11 @@ src-tauri/
   src/main.rs            window, menu, startup
   src/commands.rs        thin wrappers around the store
   src/folder.rs          which data folder is in use
+  src/window.rs          the window, and what its page may load
+  src/closing.rs         holds the close until the page has saved
+  src/menu.rs            macOS menu bar
+  src/e2e.rs             test builds only
+  e2e/                   end-to-end tests
   store/                 separate crate, no Tauri dependency
 web/storage.jsx          + TauriBackend
 ```
@@ -75,7 +80,8 @@ The page can only call these commands. None of them accepts a file path.
 | `health` | none | File sizes and paths for the Admin page |
 | `export_file` | suggested name, content | Opens the system save dialog |
 | `open_external` | URL | Opens `http`, `https` or `mailto` in the default app |
-| `finish_close` | none | Closes the window after the last save |
+| `export_backup` | backup name | The same, for a backup |
+| `finish_close` | whether to close | The page's answer to the `closing` event |
 
 `rev` is the SHA-256 of the file's exact bytes. It is separate from the checksum in
 the Markdown marker, which stays unchanged.
@@ -170,8 +176,9 @@ sequenceDiagram
     R->>A: "closing" event
     A->>R: save, if anything is unsaved
     alt Saved
-        A->>R: finish_close
+        A->>R: finish_close(true)
     else Failed or conflict
+        A->>R: finish_close(false)
         A->>U: Show the problem, stay open
     end
     Note over R: If the page does not answer in 5 s,<br/>ask in a system dialog
@@ -180,6 +187,7 @@ sequenceDiagram
 The Quit menu item is our own, so Cmd+Q takes this path. Quitting from the Dock,
 logging out and shutting down can bypass it (T6). To limit the loss, the app also
 saves when its window loses focus. The worst case is then the last 600 ms of edits.
+If saving fails, the user can fix the cause and close again, or close without saving.
 
 ## 8. Security
 

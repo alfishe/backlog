@@ -1,0 +1,215 @@
+// End-to-end tests of the desktop app. Build it first: cargo build --features e2e
+const { describe, test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const { App, until, sleep } = require('./driver');
+const { loadApp, item } = require('../../web/test/load');
+
+const { Parser } = loadApp();
+const markdown = (...entries) => Parser.serialize({ entries, history: [] });
+const backlog = async (...entries) => ({ 'backlog.md': await markdown(...entries) });
+const titles = text => [...text.matchAll(/^\s*- \[.\] \[P\d\] (.+?)(?: \*\(.*)?$/gm)].map(m => m[1]);
+
+describe('desktop app', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3 }, () => {
+  test('E1: a new item is there after a restart', async t => {
+    const app = await new App(t, 'start').start();
+    await app.shortcut('n');
+    await app.type('[role=dialog] input', 'Купить хлеб\uE007'); // Enter
+    await until('saved', () => app.read().includes('Купить хлеб'));
+    await app.close();
+    assert.equal(await app.hasExited(), 0);
+    await app.start();
+    await app.shows('Купить хлеб');
+  });
+
+  test('E2: an edit made just before closing is saved', async t => {
+    const app = await new App(t, 'close', await backlog(item('Old'))).start();
+    await app.add('Last second');
+    await app.close();
+    assert.equal(await app.hasExited(), 0);
+    assert.deepEqual(titles(app.read()), ['Old', 'Last second']);
+  });
+
+  test('E2: the app stays open if the last edit cannot be saved', async t => {
+    const app = await new App(t, 'closefail', await backlog(item('Old'))).start();
+    fs.rmSync(app.file());
+    fs.mkdirSync(app.file()); // reading and writing now fail on every system
+    await app.add('Unsaved');
+    await app.close();
+    await app.shows('Your last changes are not saved');
+    assert.equal(app.process.exitCode, null);
+    await app.click('Cancel');
+    await app.shows('Unsaved');
+    await app.close(); // asks again
+    await app.click('Close without saving');
+    assert.equal(await app.hasExited(), 0);
+  });
+
+  test('E2: closing during a conflict asks which version to keep', async t => {
+    const app = await new App(t, 'closeconflict', await backlog(item('Old'))).start();
+    fs.writeFileSync(app.file(), await markdown(item('Theirs')));
+    await app.add('Mine');
+    await app.close();
+    await app.shows('changed on disk');
+    assert.deepEqual(titles(app.read()), ['Theirs']);
+    await app.click('Keep mine');
+    await until('saved', () => app.read().includes('Mine'));
+    await app.close();
+    assert.equal(await app.hasExited(), 0);
+    assert.ok(app.backups().some(text => text.includes('Theirs')));
+  });
+
+  test('E3: after a conflict the version on disk can be used', async t => {
+    const app = await new App(t, 'conflict', await backlog(item('Old'))).start();
+    fs.writeFileSync(app.file(), await markdown(item('Theirs')));
+    await app.add('Mine');
+    await app.click('Load from disk');
+    await app.shows('Theirs');
+    await app.add('Next');
+    await until('saved', () => app.read().includes('Next'));
+    assert.deepEqual(titles(app.read()), ['Theirs', 'Next']);
+  });
+
+  test('E4: a link is inserted without closing the item', async t => {
+    const app = await new App(t, 'link', await backlog(item('Item', { body: 'see docs' }))).start();
+    await app.click('Edit item');
+    await app.find('.rte-editor p');
+    await until('the title has the focus', () => app.run(() => document.activeElement.matches('[role=dialog] input')));
+    await app.run(() => getSelection().selectAllChildren(document.querySelector('.rte-editor')));
+    await app.click('Link');
+    await app.type('.rte-link input', 'javascript:alert(1)\uE007');
+    assert.ok(await app.run(() => !!document.querySelector('.rte-link')), 'an unsafe address is not accepted');
+    await app.type('.rte-link input', '\uE00C'); // Escape
+    assert.ok(await app.run(() => !!document.querySelector('[role=dialog] .rte-editor')), 'only the field closed');
+    await app.click('Link');
+    await app.type('.rte-link input', 'example.com/a_(b)\uE007');
+    await app.click('Save');
+    await until('saved', () => app.read().includes('[see docs](https://example.com/a_%28b%29)'));
+  });
+
+  test('E4: typing in the details keeps the title and the existing text', async t => {
+    const app = await new App(t, 'details', await backlog(item('Keep me', { body: 'old text' }))).start();
+    await app.click('Edit item');
+    await app.type('.rte-editor', 'n'); // also a shortcut, but not here
+    await app.click('Save');
+    await until('saved', () => /old textn|nold text/.test(app.read()));
+    assert.deepEqual(titles(app.read()), ['Keep me']);
+  });
+
+  test('E4: a broken import changes nothing and says why', async t => {
+    const app = await new App(t, 'import', await backlog(item('Precious'))).start();
+    const before = app.read();
+    await app.click('Import/Export');
+    for (const [name, content, message] of [
+      ['a.json', '{ broken', 'Import failed'], ['b.json', '{"entries":[]}', 'no items found in b.json'],
+      ['c.md', 'Just some text', 'no items found in c.md'],
+    ]) {
+      await app.run((name, content) => {
+        const files = new DataTransfer();
+        files.items.add(new File([content], name));
+        const input = document.querySelector('input[type=file]');
+        input.files = files.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      }, name, content);
+      await app.shows(message);
+    }
+    await sleep(800); // longer than the save delay
+    assert.equal(app.read(), before);
+  });
+
+  test('E5: exports', async t => {
+    const app = await new App(t, 'export', await backlog(item('Экспорт'))).start();
+    await app.click('Import/Export');
+    await app.click('Download'); // no answer from the save dialog: cancelled
+    await sleep(300);
+    const exports = path.join(app.dir, 'exports');
+    fs.mkdirSync(exports);
+    await app.click('Download');
+    await app.shows('Exported backlog.md');
+    assert.match(fs.readFileSync(path.join(exports, 'backlog.md'), 'utf8'), /Экспорт/);
+    await app.click('Close');
+    await app.add('Second');
+    await until('a backup', () => app.backups().length);
+    await app.close();
+    assert.equal(await app.hasExited(), 0);
+    await app.start(); // the list of backups is read at the start
+    await app.click('Admin');
+    await app.click('Download');
+    await app.shows('Backup exported');
+    assert.ok(fs.readdirSync(exports).some(name => name.startsWith('backlog_')));
+  });
+
+  test('E5: web links open outside the app, others not at all', async t => {
+    const body = '[web](https://example.com/x) [script](javascript:document.title=1) [file](file:///etc/passwd)';
+    const app = await new App(t, 'open', await backlog(item('Item', { body }))).start();
+    const opened = path.join(app.dir, 'opened.txt');
+    const follow = (text, ctrlKey) => app.run((text, ctrlKey) => {
+      [...document.querySelectorAll('.rte-editor a')].find(a => a.innerText === text)
+        .dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey }));
+    }, text, ctrlKey);
+    await app.click('Edit item');
+    await app.find('.rte-editor a');
+    for (const text of ['script', 'file']) {
+      await follow(text, true);
+      await app.shows('This link cannot be opened');
+    }
+    await follow('web', false);
+    await sleep(300);
+    assert.ok(!fs.existsSync(opened));
+    await follow('web', true);
+    await until('opened', () => fs.existsSync(opened));
+    assert.equal(fs.readFileSync(opened, 'utf8'), 'https://example.com/x');
+  });
+
+  test('E6: reorder with the buttons and by drag and drop', async t => {
+    const app = await new App(t, 'order', await backlog(item('A'), item('B'), item('C'))).start();
+    await app.click('Move up'); // the last enabled one: C
+    await until('moved', () => titles(app.read()).join('') === 'ACB');
+    // Scripted events: they test the page, not the system's drag and drop.
+    await app.run(() => {
+      const row = title => [...document.querySelectorAll('.row')].find(r => r.querySelector('.title').innerText === title);
+      const dataTransfer = new DataTransfer();
+      const send = (type, title) => row(title).dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer }));
+      send('dragstart', 'B');
+      setTimeout(() => { send('dragover', 'A'); send('drop', 'A'); }, 100);
+    });
+    await until('dropped', () => titles(app.read()).join('') === 'BAC');
+  });
+
+  test('E7: hostile text runs nothing, and the page stays in the app', async t => {
+    const body = '[x](a" onfocus="window.hacked=1" autofocus="1) ![x](x" onerror="window.hacked=2)\n\n<img src=x onerror="window.hacked=3">';
+    const app = await new App(t, 'hostile', await backlog(item('<img src=x onerror="window.hacked=4">', { body }))).start();
+    await app.click('Edit item');
+    await app.find('.rte-editor');
+    // The page itself must refuse these, in case bad markup ever gets through.
+    await app.run(() => {
+      const div = document.body.appendChild(document.createElement('div'));
+      div.innerHTML = '<img src="x" onerror="window.hacked=5"><iframe src="https://example.com"></iframe>';
+      window.open('https://example.com');
+    });
+    await sleep(500);
+    const denied = await app.run(() => {
+      const failed = window.denied = {};
+      for (const command of ['plugin:dialog|open', 'plugin:event|emit', 'plugin:window|close', 'plugin:webview|create_webview_window']) {
+        window.__TAURI__.core.invoke(command, {}).then(() => { failed[command] = false; }, e => { failed[command] = String(e); });
+      }
+    }).then(() => until('answers', () => app.run(() => Object.keys(window.denied).length === 4 && window.denied)));
+    for (const [command, error] of Object.entries(denied)) assert.match(String(error), /not allowed/, command);
+    const before = await app.run(() => location.href);
+    await app.run(() => { setTimeout(() => { location.href = 'https://example.com/'; }, 0); });
+    await sleep(1000);
+    assert.equal(await app.run(() => location.href), before);
+    assert.equal(await app.run(() => window.hacked ?? null), null);
+    await app.shows('<img src=x');
+  });
+
+  test('E8: a second start leaves the first app running', async t => {
+    const app = await new App(t, 'second', await backlog(item('Only one'))).start();
+    const second = app.spawn(1);
+    t.after(() => second.child.kill('SIGKILL'));
+    assert.equal(await Promise.race([second.exited, sleep(15000).then(() => 'still running')]), 0);
+    await app.shows('Only one');
+    assert.equal(app.process.exitCode, null);
+  });
+});
