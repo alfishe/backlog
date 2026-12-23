@@ -27,6 +27,8 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci
       - run: npm test
+      - run: python3 -m unittest discover -s server
+        working-directory: .
 
   app:
     strategy:
@@ -53,8 +55,13 @@ jobs:
         working-directory: src-tauri
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
         working-directory: src-tauri
-      - run: cargo build --features e2e --locked
+      - run: cargo build --release --features e2e --locked
         working-directory: src-tauri
       - name: End-to-end tests
         run: ${{ runner.os == 'Linux' && 'xvfb-run -a dbus-run-session --' || '' }} node --test --test-reporter=spec src-tauri/e2e/app.test.js
+        shell: bash
+        env:
+          E2E_PROFILE: release
+      - name: Speed with 10,000 items
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a dbus-run-session --' || '' }} node src-tauri/e2e/bench.js --items 10000 --shape nested,flat --check 2
         shell: bash

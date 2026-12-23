@@ -132,12 +132,23 @@ The 10% limit is a starting value. Adjust it after the first runs show normal no
 | ID | Test |
 |----|------|
 | P1 | Generator with a fixed seed: 1,000, 10,000 and 100,000 items; nested, flat and long-text shapes |
-| P2 | Interface: first render, edit, search, scroll, number of rows in the DOM |
+| P2 | Real app: first render, edit, search, scroll, number of rows in the DOM |
 | P3 | Files: load, save, change check, list of 1,000 backups |
 
 Shared CI machines are noisy, so there the tests fail only at twice the budget. The
 exact budgets are checked on the reference machines before a release. Growth from
 10,000 to 100,000 items is checked too, because it exposes quadratic code on any machine.
+
+P1 and P2 are `web/test/generate.js` and `src-tauri/e2e/bench.js`:
+
+```bash
+(cd web && npm run build:desktop)
+(cd src-tauri && cargo build --release --features e2e)
+node src-tauri/e2e/bench.js --check 1
+```
+
+Measure with a visible window: systems slow down hidden ones, mostly scrolling.
+The tests of `server.py` run with `python3 -m unittest discover -s server`.
 
 ## 7. Build and package tests
 

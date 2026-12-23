@@ -48,8 +48,8 @@ describe('desktop app', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3 
 
   test('E2: closing during a conflict asks which version to keep', async t => {
     const app = await new App(t, 'closeconflict', await backlog(item('Old'))).start();
-    fs.writeFileSync(app.file(), await markdown(item('Theirs')));
-    await app.add('Mine');
+    const theirs = await markdown(item('Theirs'));
+    await app.add('Mine', () => fs.writeFileSync(app.file(), theirs));
     await app.close();
     await app.shows('changed on disk');
     assert.deepEqual(titles(app.read()), ['Theirs']);
@@ -62,13 +62,27 @@ describe('desktop app', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3 
 
   test('E3: after a conflict the version on disk can be used', async t => {
     const app = await new App(t, 'conflict', await backlog(item('Old'))).start();
-    fs.writeFileSync(app.file(), await markdown(item('Theirs')));
-    await app.add('Mine');
+    const theirs = await markdown(item('Theirs'));
+    await app.add('Mine', () => fs.writeFileSync(app.file(), theirs));
     await app.click('Load from disk');
     await app.shows('Theirs');
     await app.add('Next');
     await until('saved', () => app.read().includes('Next'));
     assert.deepEqual(titles(app.read()), ['Theirs', 'Next']);
+  });
+
+  test('E3: closing while the version on disk is being loaded does not overwrite it', async t => {
+    const app = await new App(t, 'reload', await backlog(item('Old'))).start();
+    await app.run(() => { // make the moment between reading and showing the file long
+      const list = Storage.listBackups;
+      Storage.listBackups = async function () { await new Promise(done => setTimeout(done, 1500)); return list.call(this); };
+    });
+    const theirs = await markdown(item('Theirs'));
+    await app.add('Mine', () => fs.writeFileSync(app.file(), theirs));
+    await app.click('Load from disk');
+    await app.close();
+    assert.equal(await app.hasExited(), 0);
+    assert.equal(app.read(), theirs);
   });
 
   test('E4: a link is inserted without closing the item', async t => {
@@ -175,6 +189,59 @@ describe('desktop app', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3 
       setTimeout(() => { send('dragover', 'A'); send('drop', 'A'); }, 100);
     });
     await until('dropped', () => titles(app.read()).join('') === 'BAC');
+  });
+
+  test('E6: a long list has only the rows on screen, and works with the others', async t => {
+    // All kinds of content, because every row must have the same height.
+    const items = Array.from({ length: 400 }, (_, i) => item(`N${i}`, [
+      {}, { status: 'done', progress: 100 }, { status: 'blocked', reason: 'waiting for a long reason '.repeat(9) },
+      { tags: ['a', 'b', 'c'], progress: 50 }, { due: '2030-01-01', status: 'in-progress', progress: 25 },
+      { title: `N${i} ${'long title '.repeat(40)}` }, { title: `N${i} 見積 ✅ é`, status: 'cancelled' },
+    ][i % 7]));
+    const app = await new App(t, 'long', await backlog(...items)).start();
+    const rowState = () => app.run(() => {
+      const rows = [...document.querySelectorAll('.row')];
+      return {
+        count: rows.length, last: rows.at(-1).querySelector('.title').innerText,
+        heights: [...new Set(rows.slice(0, -1).map(r => r.getBoundingClientRect().height.toFixed(2)))],
+        gap: document.querySelector('.tree').getBoundingClientRect().height - 400 * rows[0].getBoundingClientRect().height,
+      };
+    });
+    const top = await rowState();
+    assert.ok(top.count > 10 && top.count < 150, `${top.count} rows`);
+    assert.equal(top.heights.length, 1, `different heights: ${top.heights}`);
+    assert.ok(Math.abs(top.gap) < 5, `the list is ${top.gap}px too high`);
+
+    const scrollTo = part => app.run(part => {
+      const list = document.querySelector('.content-scroll');
+      list.scrollTop = list.scrollHeight * part;
+    }, part);
+    const hasRow = title => app.run(title => [...document.querySelectorAll('.row .title')].some(x => x.innerText === title), title);
+
+    // The focus survives scrolling away, and the next row is there for the Tab key.
+    await app.run(() => document.querySelector('.row [aria-label="Edit item"]').focus());
+    await scrollTo(1);
+    await until('the last row', () => hasRow('N399'));
+    assert.deepEqual(await app.run(() => [document.activeElement.ariaLabel,
+      document.activeElement.closest('.row').nextElementSibling.querySelector('.title').innerText]), ['Edit item', 'N1']);
+    assert.ok(!(await hasRow('N20 見積 ✅ é')), 'other rows are gone');
+
+    // Drag a row to a place that was not on screen at the start.
+    await scrollTo(0);
+    await until('the third row', () => hasRow('N3'));
+    const send = (type, title) => app.run((type, title) => {
+      window.transfer = type === 'dragstart' ? new DataTransfer() : window.transfer;
+      [...document.querySelectorAll('.row')].find(r => r.querySelector('.title').innerText === title)
+        .dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: window.transfer }));
+    }, type, title);
+    await send('dragstart', 'N3');
+    await scrollTo(1);
+    await until('the last row', () => hasRow('N399'));
+    assert.ok(await hasRow('N3'), 'the dragged row stays: removing it would end the drag');
+    await send('dragover', 'N399');
+    await send('drop', 'N399');
+    await until('dropped', () => titles(app.read()).at(-2) === 'N3');
+    assert.equal(titles(app.read()).length, 400);
   });
 
   test('E7: hostile text runs nothing, and the page stays in the app', async t => {

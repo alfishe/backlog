@@ -164,10 +164,9 @@ const Parser = {
     return `# Backlog\n\n<!-- SECTION: ENTRIES -->\n\n${entriesText}\n\n<!-- SECTION: HISTORY -->\n\n${historyText}\n\n<!-- SECTION: INTEGRITY -->\n\n${marker}\n`;
   },
 
-  _serializeEntries(items, depth = 0) {
+  _serializeEntries(items, depth = 0, lines = []) {
     const indent = '  '.repeat(depth);
     const GLYPH  = { open: ' ', 'in-progress': '/', blocked: '!', postponed: '>', done: 'x', cancelled: '-' };
-    const lines  = [];
     for (const it of items) {
       const meta = [];
       if (it.due)          meta.push(`due: ${it.due}`);
@@ -188,10 +187,10 @@ const Parser = {
         }
       }
       if (it.children?.length) {
-        lines.push(...this._serializeEntries(it.children, depth + 1).split('\n'));
+        this._serializeEntries(it.children, depth + 1, lines);
       }
     }
-    return lines.join('\n');
+    return depth === 0 ? lines.join('\n') : null;
   },
 
   _serializeHistory(rows) {
@@ -405,12 +404,12 @@ const DirectBackend = {
       for await (const [name, h] of dir.entries()) {
         if (!name.startsWith('backlog_') || !name.endsWith('.md')) continue;
         const f = await h.getFile();
-        const text = await f.text();
+        const end = await f.slice(-512).text(); // the marker is at the end
         backups.push({
           name,
           size:      f.size,
           timestamp: new Date(f.lastModified).toISOString(),
-          valid:     text.includes('<!-- SECTION: INTEGRITY -->'),
+          valid:     end.includes('<!-- saved:'),
         });
       }
       return backups.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
@@ -771,6 +770,9 @@ const Storage = {
   // and then writing is refused.
   _seen: null,
   _archiveSeen: null,
+  // Whether `_seen` is also what the backend read last. Only then does its cheap
+  // `changed()` check answer the right question.
+  _seenIsLast: false,
   _queue: Promise.resolve(),
 
   // Run disk operations one at a time, so a poll never sees a half-finished save.
@@ -787,6 +789,7 @@ const Storage = {
       const content = (await this.backend.load())?.content || '';
       const parsed  = await parseOrThrow(content, 'backlog.md');
       this._seen = content;
+      this._seenIsLast = true;
       return parsed;
     });
   },
@@ -811,13 +814,16 @@ const Storage = {
       }
       const result = requireOk(await this.backend.save(content));
       this._seen = content;
+      this._seenIsLast = true;
       return result;
     });
   },
 
   async _checkBacklog(force) {
     if (this._seen === null) throw new Error('backlog.md was not loaded, so saving is off');
+    if (this._seenIsLast && this.backend.changed && !(await this.backend.changed())) return this._seen;
     const disk = (await this.backend.load())?.content || '';
+    this._seenIsLast = sameContent(disk, this._seen);
     if (!force && !sameContent(disk, this._seen)) throw conflictError('backlog.md');
     return disk;
   },
@@ -829,6 +835,7 @@ const Storage = {
     if (!sameContent(disk, this._archiveSeen)) throw conflictError('archive.md');
     const result = requireOk(await this.backend[method](backlog, archive));
     this._seen = backlog;
+    this._seenIsLast = true;
     this._archiveSeen = archive;
     return result;
   },
@@ -839,16 +846,20 @@ const Storage = {
   poll() {
     return this._exclusive(async () => {
       if (this._seen === null) return null;
-      if (this.backend.changed && !(await this.backend.changed())) return null;
-      const content = (await this.backend.load())?.content;
-      if (!content || sameContent(content, this._seen)) return null;
+      if (this._seenIsLast && this.backend.changed && !(await this.backend.changed())) return null;
+      const content = (await this.backend.load())?.content || '';
+      this._seenIsLast = sameContent(content, this._seen);
+      if (!content || this._seenIsLast) return null;
       const parsed = await parseOrThrow(content, 'backlog.md');
-      return { parsed, accept: () => { this._seen = content; } };
+      return { parsed, accept: () => { this._seen = content; this._seenIsLast = true; } };
     });
   },
 
   async listBackups()       { return this.backend?.listBackups()     ?? []; },
-  restoreBackup(name)       { return this._exclusive(() => this.backend.restoreBackup(name)); },
+  restoreBackup(name) {
+    this._seenIsLast = false;
+    return this._exclusive(() => this.backend.restoreBackup(name));
+  },
   async getHealthInfo()     { return this.backend?.getHealthInfo?.() ?? {}; },
 
   // Save text as a file of the user's choice. Resolves to false if they cancel.
@@ -948,11 +959,13 @@ async function buildDataFromStorage(parsed, backups, storageMode, sizeInfo = {})
   walkTree(entries, it => { statusMix[it.status] = (statusMix[it.status] || 0) + 1; });
 
   // Most active item by history event count
-  const actCounts = {};
-  walkTree(entries, it => { actCounts[it.id] = 0; });
-  for (const h of history) { if (h.itemId in actCounts) actCounts[h.itemId]++; }
-  const topId  = Object.entries(actCounts).sort((a, b) => b[1] - a[1])[0]?.[0];
-  const topItem = topId ? findItem(entries, topId) : null;
+  const actCounts = new Map();
+  for (const h of history) actCounts.set(h.itemId, (actCounts.get(h.itemId) || 0) + 1);
+  let topItem = null, topCount = 0;
+  walkTree(entries, it => {
+    const n = actCounts.get(it.id) || 0;
+    if (n > topCount) { topItem = it; topCount = n; }
+  });
   const mostActiveProject = topItem?.title || entries[0]?.title || '—';
 
   // Recent activity (last 7 days)

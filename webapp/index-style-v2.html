@@ -449,6 +449,7 @@ input { font: inherit; color: inherit; }
   border-bottom: 1px solid var(--rule-2);
   position: relative;
   font-size: 13.5px;
+  white-space: nowrap; /* all rows have the same height, see BacklogTree */
 }
 .row:last-child { border-bottom: 0; }
 .row:hover { background: oklch(0.985 0.005 80 / 0.7); }
@@ -1901,8 +1902,70 @@ function countByStatus(items) {
   return c;
 }
 
-// ---- filter engine with parent-visibility rule ----
-function filterTree(items, f) {
+// ---- edits ----
+// The tree is never changed in place. An edit copies only the lists on the way to the
+// item; everything else stays the same object, so results cached for it stay valid.
+
+// Replace the list that contains the item. `change(list, index)` returns the new list,
+// or the same one for no change.
+function editList(items, id, change) {
+  const i = items.findIndex(it => it.id === id);
+  if (i >= 0) return change(items, i);
+  for (let k = 0; k < items.length; k++) {
+    const kids = items[k].children;
+    if (!kids?.length) continue;
+    const next = editList(kids, id, change);
+    if (next !== kids) return replaceAt(items, k, {
+      ...items[k],
+      children: next
+    });
+  }
+  return items;
+}
+function replaceAt(list, i, value) {
+  const copy = list.slice();
+  copy[i] = value;
+  return copy;
+}
+const editItem = (items, id, change) => editList(items, id, (list, i) => replaceAt(list, i, change(list[i])));
+const removeItem = (items, id) => editList(items, id, (list, i) => list.filter((_, k) => k !== i));
+
+// Swap with the nearest sibling of the same priority. dir: -1 up, +1 down.
+function moveItem(items, id, dir) {
+  return editList(items, id, (list, i) => {
+    let j = i + dir;
+    while (list[j] && list[j].priority !== list[i].priority) j += dir;
+    return list[j] ? replaceAt(replaceAt(list, i, list[j]), j, list[i]) : list;
+  });
+}
+
+// Put an item before a sibling. Nothing changes if they are in different lists.
+function moveBefore(items, id, targetId) {
+  return editList(items, id, (list, i) => {
+    if (id === targetId || !list.some(it => it.id === targetId)) return list;
+    const rest = list.filter((_, k) => k !== i);
+    rest.splice(rest.findIndex(it => it.id === targetId), 0, list[i]);
+    return rest;
+  });
+}
+
+// ---- filter, sort, and the rows to show ----
+
+const searchTexts = new WeakMap();
+function searchText(it) {
+  let text = searchTexts.get(it);
+  if (text === undefined) {
+    text = [it.title, it.body, it.reason, ...(it.tags || [])].filter(Boolean).join(" ").toLowerCase();
+    searchTexts.set(it, text);
+  }
+  return text;
+}
+
+// The items a filter shows, each with whether it matches itself: parents of matches are
+// shown too. null means that there is no filter.
+function matchItems(items, f) {
+  const q = f.text?.trim().toLowerCase();
+  if (!q && !f.statuses?.length && !f.priorities?.length && !f.tags?.length && !f.dueRange) return null;
   function matches(it) {
     if (f.statuses?.length && !f.statuses.includes(it.status)) return false;
     if (f.priorities?.length && !f.priorities.includes(it.priority)) return false;
@@ -1915,29 +1978,71 @@ function filterTree(items, f) {
       if (f.dueRange === "week" && !(d !== null && d >= 0 && d <= 7)) return false;
       if (f.dueRange === "month" && !(d !== null && d >= 0 && d <= 30)) return false;
     }
-    if (f.text) {
-      const q = f.text.toLowerCase();
-      const hay = [it.title, it.body, it.reason, ...(it.tags || [])].filter(Boolean).join(" ").toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    return true;
+    return !q || searchText(it).includes(q);
   }
-  function recur(list) {
-    const out = [];
+  const shown = new Map();
+  (function add(list) {
+    let any = false;
     for (const it of list) {
-      const kids = it.children?.length ? recur(it.children) : [];
+      const inside = it.children?.length ? add(it.children) : false;
       const self = matches(it);
-      if (self || kids.length) {
-        out.push({
-          ...it,
-          children: kids,
-          _matches: self
-        });
+      if (self || inside) {
+        shown.set(it, self);
+        any = true;
       }
     }
-    return out;
+    return any;
+  })(items);
+  return shown;
+}
+const sortedLists = new WeakMap();
+function sortByPriority(list) {
+  let sorted = sortedLists.get(list);
+  if (!sorted) {
+    const rank = it => PRIORITIES.indexOf(it.priority);
+    const inOrder = list.every((it, i) => i === 0 || rank(list[i - 1]) <= rank(it));
+    sorted = inOrder ? list : list.slice().sort((a, b) => rank(a) - rank(b));
+    sortedLists.set(list, sorted);
   }
-  return recur(items);
+  return sorted;
+}
+
+// The visible rows from top to bottom, as one flat list.
+function flattenRows(entries, {
+  matches = null,
+  byPriority = false,
+  topOnly = false,
+  searching = false,
+  expandedMap = {}
+} = {}) {
+  const rows = [];
+  (function add(list, depth) {
+    if (byPriority) list = sortByPriority(list);
+    if (matches) list = list.filter(it => matches.has(it));
+    const total = {},
+      before = {}; // siblings per priority: items move only among those
+    for (const it of list) total[it.priority] = (total[it.priority] || 0) + 1;
+    for (const item of list) {
+      const n = before[item.priority] || 0;
+      before[item.priority] = n + 1;
+      const kids = topOnly ? [] : item.children || [];
+      const hasChildren = matches ? kids.some(it => matches.has(it)) : kids.length > 0;
+      const match = matches ? matches.get(item) : true;
+      // A parent that is shown only for its children is always open while searching.
+      const expanded = (expandedMap[item.id] ?? !item.collapsed) || searching && !match && hasChildren;
+      rows.push({
+        item,
+        depth,
+        expanded,
+        hasChildren,
+        dimmed: searching && !match,
+        canMoveUp: n > 0,
+        canMoveDown: n < total[item.priority] - 1
+      });
+      if (expanded && hasChildren) add(kids, depth + 1);
+    }
+  })(entries, 0);
+  return rows;
 }
 
 // ---- status visuals (4 styles, switchable via Tweaks) ----
@@ -2901,8 +3006,9 @@ function assignIds(items, parentId = '') {
 
 // ID for an item about to be added to siblings; never one already in use there.
 function newItemId(siblings, title, parentId = '') {
+  const used = new Set(siblings.map(it => it.id));
   let n = siblings.filter(it => it.title === title).length;
-  while (siblings.some(it => it.id === itemId(parentId, title, n))) n++;
+  while (used.has(itemId(parentId, title, n))) n++;
   return itemId(parentId, title, n);
 }
 
@@ -3000,7 +3106,13 @@ Object.assign(window, {
   allTags,
   countAll,
   countByStatus,
-  filterTree,
+  editItem,
+  removeItem,
+  moveItem,
+  moveBefore,
+  searchText,
+  matchItems,
+  flattenRows,
   Icon,
   StatusIcon,
   ColorStatusIcon,
@@ -3212,7 +3324,7 @@ const Parser = {
     const marker = `<!-- saved: ${saved} | checksum: ${hash} | entries: ${nEntries} | history: ${nHistory} -->`;
     return `# Backlog\n\n<!-- SECTION: ENTRIES -->\n\n${entriesText}\n\n<!-- SECTION: HISTORY -->\n\n${historyText}\n\n<!-- SECTION: INTEGRITY -->\n\n${marker}\n`;
   },
-  _serializeEntries(items, depth = 0) {
+  _serializeEntries(items, depth = 0, lines = []) {
     const indent = '  '.repeat(depth);
     const GLYPH = {
       open: ' ',
@@ -3222,7 +3334,6 @@ const Parser = {
       done: 'x',
       cancelled: '-'
     };
-    const lines = [];
     for (const it of items) {
       const meta = [];
       if (it.due) meta.push(`due: ${it.due}`);
@@ -3243,10 +3354,10 @@ const Parser = {
         }
       }
       if (it.children?.length) {
-        lines.push(...this._serializeEntries(it.children, depth + 1).split('\n'));
+        this._serializeEntries(it.children, depth + 1, lines);
       }
     }
-    return lines.join('\n');
+    return depth === 0 ? lines.join('\n') : null;
   },
   _serializeHistory(rows) {
     const lines = ['| Timestamp | Item ID | Action | Details |', '|-----------|---------|--------|---------|'];
@@ -3491,12 +3602,12 @@ const DirectBackend = {
       for await (const [name, h] of dir.entries()) {
         if (!name.startsWith('backlog_') || !name.endsWith('.md')) continue;
         const f = await h.getFile();
-        const text = await f.text();
+        const end = await f.slice(-512).text(); // the marker is at the end
         backups.push({
           name,
           size: f.size,
           timestamp: new Date(f.lastModified).toISOString(),
-          valid: text.includes('<!-- SECTION: INTEGRITY -->')
+          valid: end.includes('<!-- saved:')
         });
       }
       return backups.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
@@ -3939,6 +4050,9 @@ const Storage = {
   // and then writing is refused.
   _seen: null,
   _archiveSeen: null,
+  // Whether `_seen` is also what the backend read last. Only then does its cheap
+  // `changed()` check answer the right question.
+  _seenIsLast: false,
   _queue: Promise.resolve(),
   // Run disk operations one at a time, so a poll never sees a half-finished save.
   _exclusive(fn) {
@@ -3953,6 +4067,7 @@ const Storage = {
       const content = (await this.backend.load())?.content || '';
       const parsed = await parseOrThrow(content, 'backlog.md');
       this._seen = content;
+      this._seenIsLast = true;
       return parsed;
     });
   },
@@ -3977,12 +4092,15 @@ const Storage = {
       }
       const result = requireOk(await this.backend.save(content));
       this._seen = content;
+      this._seenIsLast = true;
       return result;
     });
   },
   async _checkBacklog(force) {
     if (this._seen === null) throw new Error('backlog.md was not loaded, so saving is off');
+    if (this._seenIsLast && this.backend.changed && !(await this.backend.changed())) return this._seen;
     const disk = (await this.backend.load())?.content || '';
+    this._seenIsLast = sameContent(disk, this._seen);
     if (!force && !sameContent(disk, this._seen)) throw conflictError('backlog.md');
     return disk;
   },
@@ -3993,6 +4111,7 @@ const Storage = {
     if (!sameContent(disk, this._archiveSeen)) throw conflictError('archive.md');
     const result = requireOk(await this.backend[method](backlog, archive));
     this._seen = backlog;
+    this._seenIsLast = true;
     this._archiveSeen = archive;
     return result;
   },
@@ -4006,14 +4125,16 @@ const Storage = {
   poll() {
     return this._exclusive(async () => {
       if (this._seen === null) return null;
-      if (this.backend.changed && !(await this.backend.changed())) return null;
-      const content = (await this.backend.load())?.content;
-      if (!content || sameContent(content, this._seen)) return null;
+      if (this._seenIsLast && this.backend.changed && !(await this.backend.changed())) return null;
+      const content = (await this.backend.load())?.content || '';
+      this._seenIsLast = sameContent(content, this._seen);
+      if (!content || this._seenIsLast) return null;
       const parsed = await parseOrThrow(content, 'backlog.md');
       return {
         parsed,
         accept: () => {
           this._seen = content;
+          this._seenIsLast = true;
         }
       };
     });
@@ -4022,6 +4143,7 @@ const Storage = {
     return this.backend?.listBackups() ?? [];
   },
   restoreBackup(name) {
+    this._seenIsLast = false;
     return this._exclusive(() => this.backend.restoreBackup(name));
   },
   async getHealthInfo() {
@@ -4150,15 +4272,17 @@ async function buildDataFromStorage(parsed, backups, storageMode, sizeInfo = {})
   });
 
   // Most active item by history event count
-  const actCounts = {};
+  const actCounts = new Map();
+  for (const h of history) actCounts.set(h.itemId, (actCounts.get(h.itemId) || 0) + 1);
+  let topItem = null,
+    topCount = 0;
   walkTree(entries, it => {
-    actCounts[it.id] = 0;
+    const n = actCounts.get(it.id) || 0;
+    if (n > topCount) {
+      topItem = it;
+      topCount = n;
+    }
   });
-  for (const h of history) {
-    if (h.itemId in actCounts) actCounts[h.itemId]++;
-  }
-  const topId = Object.entries(actCounts).sort((a, b) => b[1] - a[1])[0]?.[0];
-  const topItem = topId ? findItem(entries, topId) : null;
   const mostActiveProject = topItem?.title || entries[0]?.title || '—';
 
   // Recent activity (last 7 days)
@@ -4972,6 +5096,7 @@ function TagHighlight({
 window.FilterPanel = FilterPanel;
 </script>
   <script>
+function _extends() { return _extends = Object.assign ? Object.assign.bind() : function (n) { for (var e = 1; e < arguments.length; e++) { var t = arguments[e]; for (var r in t) ({}).hasOwnProperty.call(t, r) && (n[r] = t[r]); } return n; }, _extends.apply(null, arguments); }
 // Backlog tree view: rows, expand/collapse, status cycling, drag handle, add/delete.
 
 const {
@@ -5133,26 +5258,16 @@ function ItemPeek({
   }));
 }
 
-// Single tree row
-function ItemRow({
+// Single tree row. `actions` never changes, so a row renders again only if its own data does.
+const ItemRow = React.memo(function ItemRow({
   item,
   depth,
   expanded,
   hasChildren,
   statusStyle,
-  onToggle,
-  onSetStatus,
-  onAddChild,
-  onDelete,
-  onEdit,
-  onSetPriority,
-  onMoveUp,
-  onMoveDown,
+  actions,
   canMoveUp,
   canMoveDown,
-  onDragStart,
-  onDragOver,
-  onDrop,
   dimmed,
   query,
   dropTarget
@@ -5197,10 +5312,12 @@ function ItemRow({
   };
   return /*#__PURE__*/React.createElement("div", {
     className: `row level-${depth} ${dimmed ? "dimmed" : ""} ${isP0 ? "p0" : ""} ${dropTarget ? "drop-target" : ""}`,
+    "data-id": item.id,
     draggable: true,
-    onDragStart: e => onDragStart?.(e, item),
-    onDragOver: e => onDragOver?.(e, item),
-    onDrop: e => onDrop?.(e, item),
+    onDragStart: e => actions.dragStart(e, item),
+    onDragOver: e => actions.dragOver(e, item),
+    onDrop: e => actions.drop(e, item),
+    onDragEnd: actions.dragEnd,
     onMouseMove: onRowMouseMove,
     onMouseLeave: clearPeek,
     onMouseDown: clearPeek,
@@ -5216,7 +5333,7 @@ function ItemRow({
     }
   }), /*#__PURE__*/React.createElement("button", {
     className: `twisty ${hasChildren ? "" : "empty"}`,
-    onClick: hasChildren ? onToggle : undefined,
+    onClick: hasChildren ? () => actions.toggle(item.id, !expanded) : undefined,
     "aria-label": expanded ? "Collapse" : "Expand",
     tabIndex: hasChildren ? 0 : -1
   }, hasChildren && /*#__PURE__*/React.createElement(Icon, {
@@ -5241,7 +5358,7 @@ function ItemRow({
   })), statusOpen && /*#__PURE__*/React.createElement(StatusPopover, {
     value: item.status,
     style: statusStyle,
-    onChange: onSetStatus,
+    onChange: s => actions.setStatus(item.id, s),
     onClose: () => setStatusOpen(false)
   })), /*#__PURE__*/React.createElement("span", {
     className: "pri-wrap"
@@ -5253,11 +5370,11 @@ function ItemRow({
     className: "p0-dot"
   }), item.priority), priOpen && /*#__PURE__*/React.createElement(PriorityPicker, {
     value: item.priority,
-    onChange: p => onSetPriority(p),
+    onChange: p => actions.setPriority(item.id, p),
     onClose: () => setPriOpen(false)
   })), /*#__PURE__*/React.createElement("span", {
     className: `title ${isDone ? "done" : ""}`,
-    onDoubleClick: onEdit
+    onDoubleClick: () => actions.edit(item.id)
   }, renderTitle()), shouldShowProgress(item) && /*#__PURE__*/React.createElement(ProgressGauge, {
     value: progressFor(item)
   }), item.due && /*#__PURE__*/React.createElement("span", {
@@ -5276,7 +5393,7 @@ function ItemRow({
     className: "row-actions"
   }, /*#__PURE__*/React.createElement("button", {
     className: "icon-btn",
-    onClick: onMoveUp,
+    onClick: () => actions.move(item.id, -1),
     disabled: !canMoveUp,
     "data-tip": "Move up",
     "aria-label": "Move up"
@@ -5293,7 +5410,7 @@ function ItemRow({
     strokeLinejoin: "round"
   }))), /*#__PURE__*/React.createElement("button", {
     className: "icon-btn",
-    onClick: onMoveDown,
+    onClick: () => actions.move(item.id, +1),
     disabled: !canMoveDown,
     "data-tip": "Move down",
     "aria-label": "Move down"
@@ -5312,7 +5429,7 @@ function ItemRow({
     className: "action-sep"
   }), depth < 3 && /*#__PURE__*/React.createElement("button", {
     className: "icon-btn",
-    onClick: onAddChild,
+    onClick: () => actions.addChild(item.id),
     "data-tip": "Add sub-item",
     "aria-label": "Add sub-item"
   }, /*#__PURE__*/React.createElement(Icon, {
@@ -5320,7 +5437,7 @@ function ItemRow({
     size: 14
   })), /*#__PURE__*/React.createElement("button", {
     className: "icon-btn",
-    onClick: onEdit,
+    onClick: () => actions.edit(item.id),
     "data-tip": "Edit item",
     "aria-label": "Edit item"
   }, /*#__PURE__*/React.createElement(Icon, {
@@ -5328,97 +5445,167 @@ function ItemRow({
     size: 13
   })), /*#__PURE__*/React.createElement("button", {
     className: "icon-btn danger",
-    onClick: onDelete,
+    onClick: () => actions.remove(item.id),
     "data-tip": "Delete",
     "aria-label": "Delete"
   }, /*#__PURE__*/React.createElement(Icon, {
     name: "trash",
     size: 13
   }))));
-}
+});
 
-// Expanded-state map kept in parent so filtering doesn't lose it.
+// Rows rendered above and below the visible part, so that scrolling does not show gaps.
+const OVERSCAN = 12;
+
+// The visible rows of the tree. Only those on screen are in the DOM: the space of the
+// others is filled with empty blocks. This needs all rows to have the same height.
 function BacklogTree({
-  items,
-  expandedMap,
+  rows,
   setExpanded,
   onMutate,
   query,
-  statusStyle,
-  manualOrder
+  statusStyle
 }) {
+  const treeRef = useRef(null);
+  const [rowHeight, setRowHeight] = useState(39);
+  const [range, setRange] = useState([0, 60]); // first row, and the one after the last
   const [draggedId, setDraggedId] = useState(null);
   const [dropTargetId, setDropTargetId] = useState(null);
-  const onDragStart = (e, item) => {
-    setDraggedId(item.id);
-    e.dataTransfer.effectAllowed = "move";
-    try {
-      e.dataTransfer.setData("text/plain", item.id);
-    } catch (_) {}
+  const [focusedId, setFocusedId] = useState(null);
+  const latest = useRef();
+  latest.current = {
+    setExpanded,
+    onMutate,
+    draggedId,
+    rowHeight
   };
-  const onDragOver = (e, item) => {
-    if (!draggedId || draggedId === item.id) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = "move";
-    setDropTargetId(item.id);
-  };
-  const onDrop = (e, item) => {
-    e.preventDefault();
-    if (draggedId && draggedId !== item.id) {
-      onMutate.reorder(draggedId, item.id);
-    }
-    setDraggedId(null);
-    setDropTargetId(null);
-  };
-  function renderList(list, depth, parentList) {
-    return list.map((item, idx) => {
-      const expanded = expandedMap[item.id] ?? !item.collapsed;
-      const hasChildren = item.children?.length > 0;
-      const forceOpen = query && item._matches !== true && hasChildren;
-      const showKids = (expanded || forceOpen) && hasChildren;
+  const actions = useMemo(() => {
+    const mutate = name => (...args) => latest.current.onMutate[name](...args);
+    const endDrag = () => {
+      setDraggedId(null);
+      setDropTargetId(null);
+    };
+    return {
+      toggle: (id, open) => latest.current.setExpanded(id, open),
+      setStatus: mutate('setStatus'),
+      setPriority: mutate('setPriority'),
+      move: mutate('moveWithinPriority'),
+      addChild: mutate('addChild'),
+      edit: mutate('editItem'),
+      remove: mutate('deleteItem'),
+      dragStart: (e, item) => {
+        setDraggedId(item.id);
+        e.dataTransfer.effectAllowed = "move";
+        try {
+          e.dataTransfer.setData("text/plain", item.id);
+        } catch (_) {}
+      },
+      dragOver: (e, item) => {
+        const {
+          draggedId
+        } = latest.current;
+        if (!draggedId || draggedId === item.id) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        setDropTargetId(item.id);
+      },
+      drop: (e, item) => {
+        e.preventDefault();
+        const {
+          draggedId
+        } = latest.current;
+        if (draggedId && draggedId !== item.id) latest.current.onMutate.reorder(draggedId, item.id);
+        endDrag();
+      },
+      dragEnd: endDrag
+    };
+  }, []);
 
-      // can-move logic: only swap with adjacent same-priority sibling
-      const samePri = parentList.map((x, i) => ({
-        x,
-        i
-      })).filter(({
-        x
-      }) => x.priority === item.priority);
-      const myIdx = samePri.findIndex(({
-        x
-      }) => x.id === item.id);
-      const canMoveUp = myIdx > 0;
-      const canMoveDown = myIdx >= 0 && myIdx < samePri.length - 1;
-      return /*#__PURE__*/React.createElement(React.Fragment, {
-        key: item.id
-      }, /*#__PURE__*/React.createElement(ItemRow, {
-        item: item,
-        depth: depth,
-        expanded: expanded || forceOpen,
-        hasChildren: hasChildren,
-        statusStyle: statusStyle,
-        dimmed: query && item._matches === false,
-        dropTarget: dropTargetId === item.id && draggedId !== item.id,
-        query: query,
-        onToggle: () => setExpanded(item.id, !expanded),
-        onSetStatus: s => onMutate.setStatus(item.id, s),
-        onSetPriority: p => onMutate.setPriority(item.id, p),
-        onAddChild: () => onMutate.addChild(item.id),
-        onDelete: () => onMutate.deleteItem(item.id),
-        onEdit: () => onMutate.editItem(item.id),
-        onMoveUp: () => onMutate.moveWithinPriority(item.id, -1),
-        onMoveDown: () => onMutate.moveWithinPriority(item.id, +1),
-        canMoveUp: canMoveUp,
-        canMoveDown: canMoveDown,
-        onDragStart: onDragStart,
-        onDragOver: onDragOver,
-        onDrop: onDrop
-      }), showKids && renderList(item.children, depth + 1, item.children));
+  // Which rows are on screen now?
+  const updateRange = () => {
+    const tree = treeRef.current;
+    if (!tree) return;
+    const clip = tree.closest('.content-scroll').getBoundingClientRect();
+    const top = tree.getBoundingClientRect().top;
+    const height = latest.current.rowHeight;
+    const from = (Math.max(clip.top, 0) - top) / height;
+    const to = (Math.min(clip.bottom, window.innerHeight) - top) / height;
+    // Steps of 4 rows, so that not every scroll event renders.
+    const first = Math.max(0, Math.floor((from - OVERSCAN) / 4) * 4);
+    const end = Math.max(first, Math.ceil((to + OVERSCAN) / 4) * 4);
+    setRange(r => r[0] === first && r[1] === end ? r : [first, end]);
+  };
+
+  // The height depends on the density, the font and the zoom.
+  React.useLayoutEffect(() => {
+    const height = treeRef.current.querySelector('.row')?.getBoundingClientRect().height;
+    if (height && Math.abs(height - rowHeight) > 0.01) setRowHeight(height);
+  });
+  React.useLayoutEffect(updateRange, [rows, rowHeight]);
+  useEffect(() => {
+    document.addEventListener('scroll', updateRange, {
+      capture: true,
+      passive: true
     });
+    window.addEventListener('resize', updateRange);
+    const observer = new ResizeObserver(updateRange);
+    observer.observe(treeRef.current.closest('.content-scroll'));
+    return () => {
+      document.removeEventListener('scroll', updateRange, {
+        capture: true
+      });
+      window.removeEventListener('resize', updateRange);
+      observer.disconnect();
+    };
+  }, []);
+
+  // Rows that must stay even when scrolled away: the one with the focus and its
+  // neighbours, so that Tab continues from there, and the one being dragged, because
+  // removing it would end the drag.
+  const shown = new Set();
+  for (let i = range[0]; i < Math.min(range[1], rows.length); i++) shown.add(i);
+  const keep = (id, around) => {
+    const at = id === null ? -1 : rows.findIndex(r => r.item.id === id);
+    if (at >= 0) for (let i = at - around; i <= at + around; i++) if (rows[i]) shown.add(i);
+  };
+  keep(focusedId, 1);
+  keep(draggedId, 0);
+  const out = [];
+  let next = 0;
+  const gap = until => {
+    if (until > next) out.push(/*#__PURE__*/React.createElement("div", {
+      key: `gap-${out.length}`,
+      style: {
+        height: (until - next) * rowHeight
+      }
+    }));
+  };
+  for (const i of [...shown].sort((a, b) => a - b)) {
+    const {
+      item,
+      ...row
+    } = rows[i];
+    gap(i);
+    next = i + 1;
+    out.push(/*#__PURE__*/React.createElement(ItemRow, _extends({
+      key: item.id,
+      item: item
+    }, row, {
+      statusStyle: statusStyle,
+      query: query,
+      actions: actions,
+      dropTarget: dropTargetId === item.id && draggedId !== item.id
+    })));
   }
+  gap(rows.length);
   return /*#__PURE__*/React.createElement("div", {
-    className: "tree"
-  }, renderList(items, 0, items));
+    className: "tree",
+    ref: treeRef,
+    onFocus: e => setFocusedId(e.target.closest('.row')?.dataset.id ?? null),
+    onBlur: e => {
+      if (!e.currentTarget.contains(e.relatedTarget)) setFocusedId(null);
+    }
+  }, out);
 }
 window.BacklogTree = BacklogTree;
 </script>
@@ -7635,6 +7822,11 @@ function App() {
     };
   }, []);
 
+  // For the benchmark: when the page became usable.
+  React.useLayoutEffect(() => {
+    if (!isLoading) performance.mark('app-ready');
+  }, [isLoading]);
+
   // Persist expanded/collapsed row state and tweaks locally. Data itself lives in backlog.md.
   useEffectMain(() => {
     saveLocalState(latestExpandedMap.current, tweaks);
@@ -7649,7 +7841,8 @@ function App() {
   };
 
   // ---- Load backlog.md and start watching it. Throws if it cannot be read. ----
-  const loadBacklog = async isCancelled => {
+  // No save may run meanwhile: it would write the old data over the file just read.
+  const loadBacklog = isCancelled => oneAtATime(async () => {
     const show = async parsed => {
       const [backups, sizeInfo] = await Promise.all([Storage.listBackups(), Storage.getHealthInfo()]);
       return buildDataFromStorage(parsed, backups, Storage.mode, sizeInfo);
@@ -7674,13 +7867,6 @@ function App() {
       lastSaved: newData.health.lastSave
     });
     setShowWarning(!parsed.checksumOk && !!parsed.meta);
-    if (!loadLocalState()?.expandedMap) {
-      const em = {};
-      walkTree(newData.entries, it => {
-        em[it.id] = !it.collapsed;
-      });
-      setExpandedMap(em);
-    }
     SyncPoller.start({
       isDirty: () => isDirtyRef.current,
       onChange: async fresh => {
@@ -7691,7 +7877,7 @@ function App() {
         return true;
       }
     });
-  };
+  });
   const handleRetryLoad = async () => {
     try {
       await loadBacklog();
@@ -7741,8 +7927,12 @@ function App() {
     saveTimerRef.current = null;
   };
 
-  // Saves and archive moves run one at a time, so that none writes outdated data.
-  const oneAtATime = fn => writingRef.current = writingRef.current.then(fn, fn);
+  // Loads, saves and archive moves run one at a time, so that none writes outdated data.
+  const oneAtATime = fn => {
+    const run = writingRef.current.then(fn);
+    writingRef.current = run.catch(() => {}); // the caller handles errors
+    return run;
+  };
 
   // Save the unsaved edits, if any, without waiting for the timer.
   // Resolves to the error if that fails; the user has been told about it.
@@ -7877,124 +8067,71 @@ function App() {
       });
     }
   });
-  const mutate = fn => {
-    isDirtyRef.current = true;
-    setData(d => {
-      const c = structuredClone(d);
-      fn(c);
-      return c;
-    });
-  };
 
-  // ---- Helpers ----
-  function findParentList(items, id, parent = null) {
-    for (const it of items) {
-      if (it.id === id) return {
-        list: items,
-        parent
-      };
-      if (it.children?.length) {
-        const r = findParentList(it.children, id, it);
-        if (r) return r;
-      }
-    }
-    return null;
-  }
+  // Change the tree, add rows to the history (oldest first), and save.
+  // `change` gets the entries and returns the new ones; the same ones mean no change.
+  const edit = (change, log, label) => {
+    const d = latestData.current;
+    const entries = change(d.entries);
+    if (entries === d.entries) return;
+    const timestamp = new Date().toISOString();
+    const rows = log.map(row => ({
+      timestamp,
+      ...row
+    })).reverse();
+    setData({
+      ...d,
+      entries,
+      history: [...rows, ...d.history]
+    });
+    triggerSave(label);
+  };
+  const findLatest = id => findItem(latestData.current.entries, id);
   const recentTags = useMemoMain(() => {
     const counts = {};
     walkTree(data.entries, it => (it.tags || []).forEach(t => counts[t] = (counts[t] || 0) + 1));
     return Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([t]) => t);
-  }, [data]);
+  }, [data.entries]);
 
   // ---- Mutations ----
   const onMutate = {
     setStatus: (id, status) => {
-      mutate(d => {
-        const it = findItem(d.entries, id);
-        if (!it || it.status === status) return;
-        d.history.unshift({
-          timestamp: new Date().toISOString(),
-          itemId: id,
-          action: 'status_changed',
-          details: `${it.status} → ${status}`
-        });
-        const wasDone = it.status === 'done';
-        it.status = status;
-        if (status !== 'blocked') it.reason = null;
-        if (status === 'done') it.progress = 100;else if (wasDone && (it.progress ?? 0) >= 100) it.progress = 75;
-      });
-      triggerSave();
+      const it = findLatest(id);
+      if (!it || it.status === status) return;
+      const next = {
+        ...it,
+        status
+      };
+      if (status !== 'blocked') next.reason = null;
+      if (status === 'done') next.progress = 100;else if (it.status === 'done' && (it.progress ?? 0) >= 100) next.progress = 75;
+      edit(items => editItem(items, id, () => next), [{
+        itemId: id,
+        action: 'status_changed',
+        details: `${it.status} → ${status}`
+      }]);
     },
     setPriority: (id, priority) => {
-      mutate(d => {
-        const it = findItem(d.entries, id);
-        if (!it || it.priority === priority) return;
-        d.history.unshift({
-          timestamp: new Date().toISOString(),
-          itemId: id,
-          action: 'priority_changed',
-          details: `${it.priority} → ${priority}`
-        });
-        it.priority = priority;
-      });
-      triggerSave();
+      const it = findLatest(id);
+      if (!it || it.priority === priority) return;
+      edit(items => editItem(items, id, () => ({
+        ...it,
+        priority
+      })), [{
+        itemId: id,
+        action: 'priority_changed',
+        details: `${it.priority} → ${priority}`
+      }]);
     },
-    setProgress: (id, progress) => {
-      mutate(d => {
-        const it = findItem(d.entries, id);
-        if (!it) return;
-        const v = snapProgress(progress);
-        if ((it.progress ?? 0) === v) return;
-        const before = it.progress ?? 0;
-        it.progress = v;
-        d.history.unshift({
-          timestamp: new Date().toISOString(),
-          itemId: id,
-          action: 'progress_changed',
-          details: `${before}% → ${v}%`
-        });
-      });
-      triggerSave();
-    },
-    moveWithinPriority: (id, dir) => {
-      mutate(d => {
-        const r = findParentList(d.entries, id);
-        if (!r) return;
-        const i = r.list.findIndex(x => x.id === id);
-        if (i < 0) return;
-        const me = r.list[i];
-        let j = i + dir;
-        while (j >= 0 && j < r.list.length && r.list[j].priority !== me.priority) j += dir;
-        if (j < 0 || j >= r.list.length) return;
-        [r.list[i], r.list[j]] = [r.list[j], r.list[i]];
-        d.history.unshift({
-          timestamp: new Date().toISOString(),
-          itemId: id,
-          action: 'item_reordered',
-          details: `moved ${dir < 0 ? 'up' : 'down'}`
-        });
-      });
-      triggerSave();
-    },
-    reorder: (draggedId, targetId) => {
-      mutate(d => {
-        const src = findParentList(d.entries, draggedId);
-        const tgt = findParentList(d.entries, targetId);
-        if (!src || !tgt || src.list !== tgt.list) return;
-        const draggedIdx = src.list.findIndex(x => x.id === draggedId);
-        const dragged = src.list[draggedIdx];
-        src.list.splice(draggedIdx, 1);
-        const newTargetIdx = tgt.list.findIndex(x => x.id === targetId);
-        tgt.list.splice(newTargetIdx, 0, dragged);
-        d.history.unshift({
-          timestamp: new Date().toISOString(),
-          itemId: draggedId,
-          action: 'item_reordered',
-          details: `dropped before ${targetId}`
-        });
-      });
-      triggerSave('Reordered');
-    },
+    moveWithinPriority: (id, dir) => edit(items => moveItem(items, id, dir), [{
+      itemId: id,
+      action: 'item_reordered',
+      details: `moved ${dir < 0 ? 'up' : 'down'}`
+    }]),
+    reorder: (draggedId, targetId) => edit(items => moveBefore(items, draggedId, targetId), [{
+      itemId: draggedId,
+      action: 'item_reordered',
+      details: `dropped before ${targetId}`
+    }], 'Reordered'),
     addChild: parentId => setItemDialog({
       mode: 'add-child',
       parentId,
@@ -8031,87 +8168,59 @@ function App() {
         confirmLabel: 'Delete',
         danger: true,
         onConfirm: () => {
-          mutate(d => {
-            function remove(list) {
-              const i = list.findIndex(x => x.id === id);
-              if (i >= 0) {
-                list.splice(i, 1);
-                return true;
-              }
-              for (const x of list) if (x.children?.length && remove(x.children)) return true;
-              return false;
-            }
-            remove(d.entries);
-            d.history.unshift({
-              timestamp: new Date().toISOString(),
-              itemId: id,
-              action: 'item_deleted',
-              details: `final: ${it.status}`
-            });
-          });
+          edit(items => removeItem(items, id), [{
+            itemId: id,
+            action: 'item_deleted',
+            details: `final: ${it.status}`
+          }], 'Deleted');
           setConfirm(null);
-          triggerSave('Deleted');
         }
       });
     }
   };
   const submitItemDialog = vals => {
     if (itemDialog.mode === 'edit') {
-      mutate(d => {
-        const x = findItem(d.entries, itemDialog.itemId);
-        if (!x) return;
-        const before = {
-          priority: x.priority,
-          status: x.status
-        };
-        Object.assign(x, vals);
-        if (before.status !== vals.status) d.history.unshift({
-          timestamp: new Date().toISOString(),
-          itemId: x.id,
-          action: 'status_changed',
-          details: `${before.status} → ${vals.status}`
-        });
-        if (before.priority !== vals.priority) d.history.unshift({
-          timestamp: new Date().toISOString(),
-          itemId: x.id,
-          action: 'priority_changed',
-          details: `${before.priority} → ${vals.priority}`
-        });
+      const id = itemDialog.itemId;
+      const it = findLatest(id);
+      const log = [];
+      if (it && it.status !== vals.status) log.push({
+        itemId: id,
+        action: 'status_changed',
+        details: `${it.status} → ${vals.status}`
       });
-      triggerSave('Saved');
+      if (it && it.priority !== vals.priority) log.push({
+        itemId: id,
+        action: 'priority_changed',
+        details: `${it.priority} → ${vals.priority}`
+      });
+      edit(items => editItem(items, id, old => ({
+        ...old,
+        ...vals
+      })), log, 'Saved');
     } else {
-      mutate(d => {
-        const node = {
-          id: null,
-          level: 1,
-          ...vals,
-          children: [],
-          collapsed: false
-        };
-        if (itemDialog.mode === 'add-child' && itemDialog.parentId) {
-          const parent = findItem(d.entries, itemDialog.parentId);
-          if (parent) {
-            parent.children = parent.children || [];
-            node.id = newItemId(parent.children, node.title, parent.id);
-            node.level = (parent.level || 1) + 1;
-            parent.children.push(node);
-            setExpandedMap(m => ({
-              ...m,
-              [parent.id]: true
-            }));
-          }
-        } else {
-          node.id = newItemId(d.entries, node.title);
-          d.entries.push(node);
-        }
-        d.history.unshift({
-          timestamp: new Date().toISOString(),
-          itemId: node.id,
-          action: 'item_created',
-          details: vals.title
-        });
-      });
-      triggerSave('Added');
+      const parentId = itemDialog.mode === 'add-child' ? itemDialog.parentId : null;
+      const parent = parentId && findLatest(parentId);
+      const siblings = parent ? parent.children || [] : latestData.current.entries;
+      const node = {
+        ...vals,
+        id: newItemId(siblings, vals.title, parent?.id),
+        level: parent ? (parent.level || 1) + 1 : 1,
+        children: [],
+        collapsed: false
+      };
+      // The parent can be gone if the file was reloaded meanwhile: then add to the top level.
+      edit(items => parent ? editItem(items, parentId, old => ({
+        ...old,
+        children: [...siblings, node]
+      })) : [...items, node], [{
+        itemId: node.id,
+        action: 'item_created',
+        details: vals.title
+      }], 'Added');
+      if (parent) setExpandedMap(m => ({
+        ...m,
+        [parentId]: true
+      }));
     }
     setItemDialog(null);
   };
@@ -8119,42 +8228,32 @@ function App() {
     ...m,
     [id]: val
   }));
-  const tagsList = useMemoMain(() => allTags(data.entries), [data]);
-  const counts = useMemoMain(() => countByStatus(data.entries), [data]);
-  const filtered = useMemoMain(() => {
-    const f = {
-      ...filters,
-      text: filters.text?.trim() || ''
-    };
-    const noFilters = !f.statuses?.length && !f.priorities?.length && !f.tags?.length && !f.dueRange && !f.text;
-    let tree = noFilters ? data.entries : filterTree(data.entries, f);
-    tree = structuredClone(tree);
-    if (tweaks.sort_mode === 'priority') {
-      function sortRecur(list) {
-        list.sort((a, b) => PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority));
-        list.forEach(it => it.children?.length && sortRecur(it.children));
-      }
-      sortRecur(tree);
-    }
-    if (f.scope === 'top') tree = tree.map(it => ({
-      ...it,
-      children: []
-    }));
-    return tree;
-  }, [data, filters, tweaks.sort_mode]);
-  const filteredCount = useMemoMain(() => countAll(filtered), [filtered]);
-  const totalCount = useMemoMain(() => countAll(data.entries), [data]);
+  const tagsList = useMemoMain(() => allTags(data.entries), [data.entries]);
+  const counts = useMemoMain(() => countByStatus(data.entries), [data.entries]);
+
+  // Typing stays quick in a large backlog: the list may follow a moment later.
+  const shownFilters = React.useDeferredValue(filters);
+  const query = shownFilters.text?.trim() || '';
+  const topOnly = shownFilters.scope === 'top';
+  const matches = useMemoMain(() => matchItems(data.entries, shownFilters), [data.entries, shownFilters]);
+  const rows = useMemoMain(() => flattenRows(data.entries, {
+    matches,
+    topOnly,
+    expandedMap,
+    searching: !!query,
+    byPriority: tweaks.sort_mode === 'priority'
+  }), [data.entries, matches, topOnly, expandedMap, query, tweaks.sort_mode]);
+  const totalCount = useMemoMain(() => countAll(data.entries), [data.entries]);
+  const filteredCount = topOnly ? rows.length : matches ? matches.size : totalCount;
   const archiveMatchCount = useMemoMain(() => {
-    if (!filters.text?.trim()) return 0;
-    const q = filters.text.trim().toLowerCase();
+    if (!query) return 0;
+    const q = query.toLowerCase();
     let count = 0;
     walkTree(archiveData.entries, item => {
-      if (item.title.toLowerCase().includes(q) || item.body?.toLowerCase().includes(q) || item.tags?.some(t => t.toLowerCase().includes(q))) {
-        count++;
-      }
+      if (searchText(item).includes(q)) count++;
     });
     return count;
-  }, [filters.text, archiveData.entries]);
+  }, [query, archiveData.entries]);
 
   // ---- Keyboard shortcuts ----
   useEffectMain(() => {
@@ -8218,18 +8317,16 @@ function App() {
     history
   }) => {
     assignIds(entries); // a JSON export can hold IDs from another session
-    mutate(d => {
-      d.entries = entries;
-      if (history?.length) d.history = [...history, ...d.history];
-      d.history.unshift({
-        timestamp: new Date().toISOString(),
-        itemId: 'system',
-        action: 'imported',
-        details: `${entries.length} top-level entries`
-      });
-    });
+    if (history?.length) setData(d => ({
+      ...d,
+      history: [...history, ...d.history]
+    }));
+    edit(() => entries, [{
+      itemId: 'system',
+      action: 'imported',
+      details: `${entries.length} top-level entries`
+    }], 'Imported');
     setImportExportOpen(false);
-    triggerSave('Imported');
   };
 
   // ---- Archive functions ----
@@ -8482,20 +8579,18 @@ function App() {
     className: "legend-hint"
   }, tweaks.sort_mode === 'manual' ? /*#__PURE__*/React.createElement(React.Fragment, null, "Drag rows to reorder \xB7 ") : /*#__PURE__*/React.createElement(React.Fragment, null, "Auto-sorted by priority \xB7 drag/arrows reorder within priority \xB7 "), /*#__PURE__*/React.createElement("kbd", null, "/"), " search \xB7 ", /*#__PURE__*/React.createElement("kbd", null, "n"), " new"))), /*#__PURE__*/React.createElement("div", {
     className: "content-scroll"
-  }, filtered.length === 0 ? /*#__PURE__*/React.createElement("div", {
+  }, rows.length === 0 ? /*#__PURE__*/React.createElement("div", {
     className: "empty-state"
   }, /*#__PURE__*/React.createElement("div", {
     className: "empty-glyph"
   }, "\u2205"), /*#__PURE__*/React.createElement("div", null, hasFilters ? 'No items match these filters.' : 'No items yet. Press n or click "+ New item" to start.')) : /*#__PURE__*/React.createElement(BacklogTree, {
-    items: filtered,
-    expandedMap: expandedMap,
+    rows: rows,
     setExpanded: setExpanded,
     onMutate: onMutate,
-    query: filters.text?.trim() || '',
-    statusStyle: tweaks.status_style,
-    manualOrder: tweaks.sort_mode === 'manual'
-  }), filters.text?.trim() && /*#__PURE__*/React.createElement(ArchiveSearchResults, {
-    query: filters.text.trim(),
+    query: query,
+    statusStyle: tweaks.status_style
+  }), query && /*#__PURE__*/React.createElement(ArchiveSearchResults, {
+    query: query,
     archiveEntries: archiveData.entries,
     onRestore: handleRestoreItems,
     onLoadArchive: loadArchive,
@@ -8512,9 +8607,10 @@ function App() {
     onForceSave: () => triggerSave('Force-saved'),
     onForceBackup: () => triggerSave('Force-backed up'),
     onCompact: () => {
-      mutate(d => {
-        if (d.history.length > 200) d.history = d.history.slice(0, 200);
-      });
+      setData(d => ({
+        ...d,
+        history: d.history.slice(0, 200)
+      }));
       triggerSave('History compacted');
     },
     onRestore: handleRestore,
@@ -8834,6 +8930,8 @@ function Header({
 }
 
 // ----- Import / Export dialog -----
+const PREVIEW_LENGTH = 100000; // characters
+
 function ImportExportDialog({
   open,
   data,
@@ -8867,13 +8965,13 @@ function ImportExportDialog({
     };
   }, [open, data]);
   const jsonContent = React.useMemo(() => {
-    if (!data) return '';
+    if (!open || !data) return '';
     return JSON.stringify({
       entries: data.entries,
       history: data.history,
       meta: data.meta
     }, null, 2);
-  }, [data]);
+  }, [open, data]);
   const currentContent = tab === 'md' ? mdContent : jsonContent;
   const filename = tab === 'md' ? 'backlog.md' : 'backlog_export.json';
   const mimeType = tab === 'md' ? 'text/markdown' : 'application/json';
@@ -8967,7 +9065,7 @@ function ImportExportDialog({
     size: 13
   }), " ", /*#__PURE__*/React.createElement("span", null, "Copy")))), /*#__PURE__*/React.createElement("pre", {
     className: "export-pre"
-  }, currentContent || '…generating…')), /*#__PURE__*/React.createElement("div", {
+  }, currentContent.slice(0, PREVIEW_LENGTH) || '…generating…', currentContent.length > PREVIEW_LENGTH && '\n\n… the preview ends here. Copy and Download include everything.')), /*#__PURE__*/React.createElement("div", {
     className: "dlg-foot"
   }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("input", {
     ref: fileInputRef,
@@ -9022,9 +9120,7 @@ function ArchiveSearchResults({
   if (query) {
     const q = query.toLowerCase();
     walkTree(archiveEntries, item => {
-      if (item.title.toLowerCase().includes(q) || item.body?.toLowerCase().includes(q) || item.tags?.some(t => t.toLowerCase().includes(q))) {
-        matches.push(item);
-      }
+      if (searchText(item).includes(q)) matches.push(item);
     });
   }
   if (loading) {

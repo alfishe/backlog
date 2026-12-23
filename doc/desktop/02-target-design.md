@@ -229,7 +229,7 @@ search takes 6 ms at 10,000 items, so an index would add risk without a benefit.
 | Search | Builds lowercase text for each item on each key press | Cached per item in a `WeakMap`; typing has priority over results |
 | Change check | Loads and parses every 5 s | Size and time check |
 | Backup list | Reads every file in full | Reads only the end of each file, where the marker is |
-| Save | Serializes everything | Same at first; cache text per item if the budget is missed |
+| Save | Serializes everything | Same at first; the budget is met, so nothing more is needed |
 
 The interface improvements are in shared code, so the browser version gets them too.
 
@@ -251,7 +251,12 @@ Budgets, measured in release builds on the reference machines:
 | Save, without the 600 ms wait | 200 ms | 1.5 s |
 | Rows in the DOM | under 150 | under 150 |
 
-These are goals, not measurements. Phase 1 confirms or corrects them.
+They apply to files of about 2 MB and 20 MB. The [measurements](03-gap-and-plan.md#phase-4-large-backlogs-done)
+are in the work plan.
+
+All rows have the same height, so the position of any row is known without rendering it.
+The row with the focus and the one being dragged stay rendered when scrolled away.
+The browser's own "find in page" sees only the rendered rows; the app's search sees all.
 
 ## 10. Packages and releases
 

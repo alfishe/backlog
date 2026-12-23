@@ -84,8 +84,69 @@ function countByStatus(items) {
   return c;
 }
 
-// ---- filter engine with parent-visibility rule ----
-function filterTree(items, f) {
+// ---- edits ----
+// The tree is never changed in place. An edit copies only the lists on the way to the
+// item; everything else stays the same object, so results cached for it stay valid.
+
+// Replace the list that contains the item. `change(list, index)` returns the new list,
+// or the same one for no change.
+function editList(items, id, change) {
+  const i = items.findIndex(it => it.id === id);
+  if (i >= 0) return change(items, i);
+  for (let k = 0; k < items.length; k++) {
+    const kids = items[k].children;
+    if (!kids?.length) continue;
+    const next = editList(kids, id, change);
+    if (next !== kids) return replaceAt(items, k, { ...items[k], children: next });
+  }
+  return items;
+}
+
+function replaceAt(list, i, value) {
+  const copy = list.slice();
+  copy[i] = value;
+  return copy;
+}
+
+const editItem   = (items, id, change) => editList(items, id, (list, i) => replaceAt(list, i, change(list[i])));
+const removeItem = (items, id) => editList(items, id, (list, i) => list.filter((_, k) => k !== i));
+
+// Swap with the nearest sibling of the same priority. dir: -1 up, +1 down.
+function moveItem(items, id, dir) {
+  return editList(items, id, (list, i) => {
+    let j = i + dir;
+    while (list[j] && list[j].priority !== list[i].priority) j += dir;
+    return list[j] ? replaceAt(replaceAt(list, i, list[j]), j, list[i]) : list;
+  });
+}
+
+// Put an item before a sibling. Nothing changes if they are in different lists.
+function moveBefore(items, id, targetId) {
+  return editList(items, id, (list, i) => {
+    if (id === targetId || !list.some(it => it.id === targetId)) return list;
+    const rest = list.filter((_, k) => k !== i);
+    rest.splice(rest.findIndex(it => it.id === targetId), 0, list[i]);
+    return rest;
+  });
+}
+
+// ---- filter, sort, and the rows to show ----
+
+const searchTexts = new WeakMap();
+function searchText(it) {
+  let text = searchTexts.get(it);
+  if (text === undefined) {
+    text = [it.title, it.body, it.reason, ...(it.tags || [])].filter(Boolean).join(" ").toLowerCase();
+    searchTexts.set(it, text);
+  }
+  return text;
+}
+
+// The items a filter shows, each with whether it matches itself: parents of matches are
+// shown too. null means that there is no filter.
+function matchItems(items, f) {
+  const q = f.text?.trim().toLowerCase();
+  if (!q && !f.statuses?.length && !f.priorities?.length && !f.tags?.length && !f.dueRange) return null;
   function matches(it) {
     if (f.statuses?.length && !f.statuses.includes(it.status)) return false;
     if (f.priorities?.length && !f.priorities.includes(it.priority)) return false;
@@ -98,25 +159,57 @@ function filterTree(items, f) {
       if (f.dueRange === "week"    && !(d !== null && d >= 0 && d <= 7)) return false;
       if (f.dueRange === "month"   && !(d !== null && d >= 0 && d <= 30)) return false;
     }
-    if (f.text) {
-      const q = f.text.toLowerCase();
-      const hay = [it.title, it.body, it.reason, ...(it.tags || [])].filter(Boolean).join(" ").toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    return true;
+    return !q || searchText(it).includes(q);
   }
-  function recur(list) {
-    const out = [];
+  const shown = new Map();
+  (function add(list) {
+    let any = false;
     for (const it of list) {
-      const kids = it.children?.length ? recur(it.children) : [];
+      const inside = it.children?.length ? add(it.children) : false;
       const self = matches(it);
-      if (self || kids.length) {
-        out.push({ ...it, children: kids, _matches: self });
-      }
+      if (self || inside) { shown.set(it, self); any = true; }
     }
-    return out;
+    return any;
+  })(items);
+  return shown;
+}
+
+const sortedLists = new WeakMap();
+function sortByPriority(list) {
+  let sorted = sortedLists.get(list);
+  if (!sorted) {
+    const rank = it => PRIORITIES.indexOf(it.priority);
+    const inOrder = list.every((it, i) => i === 0 || rank(list[i - 1]) <= rank(it));
+    sorted = inOrder ? list : list.slice().sort((a, b) => rank(a) - rank(b));
+    sortedLists.set(list, sorted);
   }
-  return recur(items);
+  return sorted;
+}
+
+// The visible rows from top to bottom, as one flat list.
+function flattenRows(entries, { matches = null, byPriority = false, topOnly = false, searching = false, expandedMap = {} } = {}) {
+  const rows = [];
+  (function add(list, depth) {
+    if (byPriority) list = sortByPriority(list);
+    if (matches) list = list.filter(it => matches.has(it));
+    const total = {}, before = {}; // siblings per priority: items move only among those
+    for (const it of list) total[it.priority] = (total[it.priority] || 0) + 1;
+    for (const item of list) {
+      const n = before[item.priority] || 0;
+      before[item.priority] = n + 1;
+      const kids = topOnly ? [] : item.children || [];
+      const hasChildren = matches ? kids.some(it => matches.has(it)) : kids.length > 0;
+      const match = matches ? matches.get(item) : true;
+      // A parent that is shown only for its children is always open while searching.
+      const expanded = (expandedMap[item.id] ?? !item.collapsed) || (searching && !match && hasChildren);
+      rows.push({
+        item, depth, expanded, hasChildren, dimmed: searching && !match,
+        canMoveUp: n > 0, canMoveDown: n < total[item.priority] - 1,
+      });
+      if (expanded && hasChildren) add(kids, depth + 1);
+    }
+  })(entries, 0);
+  return rows;
 }
 
 // ---- status visuals (4 styles, switchable via Tweaks) ----
@@ -568,8 +661,9 @@ function assignIds(items, parentId = '') {
 
 // ID for an item about to be added to siblings; never one already in use there.
 function newItemId(siblings, title, parentId = '') {
+  const used = new Set(siblings.map(it => it.id));
   let n = siblings.filter(it => it.title === title).length;
-  while (siblings.some(it => it.id === itemId(parentId, title, n))) n++;
+  while (used.has(itemId(parentId, title, n))) n++;
   return itemId(parentId, title, n);
 }
 
@@ -642,7 +736,8 @@ function insertAtPath(entries, item, restorePath) {
 Object.assign(window, {
   STATUSES, STATUS_BY_KEY, STATUS_ORDER, PRIORITIES,
   parseDate, daysBetween, isOverdue, dueRelative, fmtTimestamp, fmtBytes, fmtRelative, fmtShortDate,
-  walkTree, findItem, allTags, countAll, countByStatus, filterTree,
+  walkTree, findItem, allTags, countAll, countByStatus,
+  editItem, removeItem, moveItem, moveBefore, searchText, matchItems, flattenRows,
   Icon, StatusIcon, ColorStatusIcon, STATUS_COLORS, STATUS_EMOJI, StatusStyleContext,
   PROGRESS_STEPS, snapProgress, progressFor, shouldShowProgress, cycleProgress, ProgressGauge,
   MarkdownUtils, ClipboardUtils, externalUrl,

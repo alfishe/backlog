@@ -137,6 +137,9 @@ function App() {
     return () => { cancelled = true; SyncPoller.stop(); };
   }, []);
 
+  // For the benchmark: when the page became usable.
+  React.useLayoutEffect(() => { if (!isLoading) performance.mark('app-ready'); }, [isLoading]);
+
   // Persist expanded/collapsed row state and tweaks locally. Data itself lives in backlog.md.
   useEffectMain(() => {
     saveLocalState(latestExpandedMap.current, tweaks);
@@ -148,7 +151,8 @@ function App() {
   };
 
   // ---- Load backlog.md and start watching it. Throws if it cannot be read. ----
-  const loadBacklog = async (isCancelled) => {
+  // No save may run meanwhile: it would write the old data over the file just read.
+  const loadBacklog = (isCancelled) => oneAtATime(async () => {
     const show = async (parsed) => {
       const [backups, sizeInfo] = await Promise.all([Storage.listBackups(), Storage.getHealthInfo()]);
       return buildDataFromStorage(parsed, backups, Storage.mode, sizeInfo);
@@ -168,11 +172,6 @@ function App() {
     setNeedsConnect(false);
     setSaveState({ status: 'idle', lastSaved: newData.health.lastSave });
     setShowWarning(!parsed.checksumOk && !!parsed.meta);
-    if (!loadLocalState()?.expandedMap) {
-      const em = {};
-      walkTree(newData.entries, it => { em[it.id] = !it.collapsed; });
-      setExpandedMap(em);
-    }
 
     SyncPoller.start({
       isDirty: () => isDirtyRef.current,
@@ -184,7 +183,7 @@ function App() {
         return true;
       },
     });
-  };
+  });
 
   const handleRetryLoad = async () => {
     try { await loadBacklog(); }
@@ -224,8 +223,12 @@ function App() {
     saveTimerRef.current = null;
   };
 
-  // Saves and archive moves run one at a time, so that none writes outdated data.
-  const oneAtATime = (fn) => (writingRef.current = writingRef.current.then(fn, fn));
+  // Loads, saves and archive moves run one at a time, so that none writes outdated data.
+  const oneAtATime = (fn) => {
+    const run = writingRef.current.then(fn);
+    writingRef.current = run.catch(() => {}); // the caller handles errors
+    return run;
+  };
 
   // Save the unsaved edits, if any, without waiting for the timer.
   // Resolves to the error if that fails; the user has been told about it.
@@ -327,98 +330,50 @@ function App() {
     onConfirm: () => { setConfirm(null); triggerSave('Saved', { force: true }); },
   });
 
-  const mutate = (fn) => {
-    isDirtyRef.current = true;
-    setData(d => { const c = structuredClone(d); fn(c); return c; });
+  // Change the tree, add rows to the history (oldest first), and save.
+  // `change` gets the entries and returns the new ones; the same ones mean no change.
+  const edit = (change, log, label) => {
+    const d = latestData.current;
+    const entries = change(d.entries);
+    if (entries === d.entries) return;
+    const timestamp = new Date().toISOString();
+    const rows = log.map(row => ({ timestamp, ...row })).reverse();
+    setData({ ...d, entries, history: [...rows, ...d.history] });
+    triggerSave(label);
   };
-
-  // ---- Helpers ----
-  function findParentList(items, id, parent = null) {
-    for (const it of items) {
-      if (it.id === id) return { list: items, parent };
-      if (it.children?.length) {
-        const r = findParentList(it.children, id, it);
-        if (r) return r;
-      }
-    }
-    return null;
-  }
+  const findLatest = (id) => findItem(latestData.current.entries, id);
 
   const recentTags = useMemoMain(() => {
     const counts = {};
     walkTree(data.entries, it => (it.tags || []).forEach(t => counts[t] = (counts[t] || 0) + 1));
     return Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([t]) => t);
-  }, [data]);
+  }, [data.entries]);
 
   // ---- Mutations ----
   const onMutate = {
     setStatus: (id, status) => {
-      mutate(d => {
-        const it = findItem(d.entries, id);
-        if (!it || it.status === status) return;
-        d.history.unshift({ timestamp: new Date().toISOString(), itemId: id, action: 'status_changed', details: `${it.status} → ${status}` });
-        const wasDone = it.status === 'done';
-        it.status = status;
-        if (status !== 'blocked') it.reason = null;
-        if (status === 'done')                    it.progress = 100;
-        else if (wasDone && (it.progress ?? 0) >= 100) it.progress = 75;
-      });
-      triggerSave();
+      const it = findLatest(id);
+      if (!it || it.status === status) return;
+      const next = { ...it, status };
+      if (status !== 'blocked') next.reason = null;
+      if (status === 'done')                                       next.progress = 100;
+      else if (it.status === 'done' && (it.progress ?? 0) >= 100)  next.progress = 75;
+      edit(items => editItem(items, id, () => next),
+        [{ itemId: id, action: 'status_changed', details: `${it.status} → ${status}` }]);
     },
 
     setPriority: (id, priority) => {
-      mutate(d => {
-        const it = findItem(d.entries, id);
-        if (!it || it.priority === priority) return;
-        d.history.unshift({ timestamp: new Date().toISOString(), itemId: id, action: 'priority_changed', details: `${it.priority} → ${priority}` });
-        it.priority = priority;
-      });
-      triggerSave();
+      const it = findLatest(id);
+      if (!it || it.priority === priority) return;
+      edit(items => editItem(items, id, () => ({ ...it, priority })),
+        [{ itemId: id, action: 'priority_changed', details: `${it.priority} → ${priority}` }]);
     },
 
-    setProgress: (id, progress) => {
-      mutate(d => {
-        const it = findItem(d.entries, id);
-        if (!it) return;
-        const v = snapProgress(progress);
-        if ((it.progress ?? 0) === v) return;
-        const before = it.progress ?? 0;
-        it.progress = v;
-        d.history.unshift({ timestamp: new Date().toISOString(), itemId: id, action: 'progress_changed', details: `${before}% → ${v}%` });
-      });
-      triggerSave();
-    },
+    moveWithinPriority: (id, dir) => edit(items => moveItem(items, id, dir),
+      [{ itemId: id, action: 'item_reordered', details: `moved ${dir < 0 ? 'up' : 'down'}` }]),
 
-    moveWithinPriority: (id, dir) => {
-      mutate(d => {
-        const r = findParentList(d.entries, id);
-        if (!r) return;
-        const i  = r.list.findIndex(x => x.id === id);
-        if (i < 0) return;
-        const me = r.list[i];
-        let j = i + dir;
-        while (j >= 0 && j < r.list.length && r.list[j].priority !== me.priority) j += dir;
-        if (j < 0 || j >= r.list.length) return;
-        [r.list[i], r.list[j]] = [r.list[j], r.list[i]];
-        d.history.unshift({ timestamp: new Date().toISOString(), itemId: id, action: 'item_reordered', details: `moved ${dir < 0 ? 'up' : 'down'}` });
-      });
-      triggerSave();
-    },
-
-    reorder: (draggedId, targetId) => {
-      mutate(d => {
-        const src = findParentList(d.entries, draggedId);
-        const tgt = findParentList(d.entries, targetId);
-        if (!src || !tgt || src.list !== tgt.list) return;
-        const draggedIdx = src.list.findIndex(x => x.id === draggedId);
-        const dragged    = src.list[draggedIdx];
-        src.list.splice(draggedIdx, 1);
-        const newTargetIdx = tgt.list.findIndex(x => x.id === targetId);
-        tgt.list.splice(newTargetIdx, 0, dragged);
-        d.history.unshift({ timestamp: new Date().toISOString(), itemId: draggedId, action: 'item_reordered', details: `dropped before ${targetId}` });
-      });
-      triggerSave('Reordered');
-    },
+    reorder: (draggedId, targetId) => edit(items => moveBefore(items, draggedId, targetId),
+      [{ itemId: draggedId, action: 'item_reordered', details: `dropped before ${targetId}` }], 'Reordered'),
 
     addChild: (parentId) => setItemDialog({ mode: 'add-child', parentId, initial: null }),
     addRoot:  ()         => setItemDialog({ mode: 'add',       parentId: null, initial: null }),
@@ -440,18 +395,9 @@ function App() {
         confirmLabel: 'Delete',
         danger: true,
         onConfirm: () => {
-          mutate(d => {
-            function remove(list) {
-              const i = list.findIndex(x => x.id === id);
-              if (i >= 0) { list.splice(i, 1); return true; }
-              for (const x of list) if (x.children?.length && remove(x.children)) return true;
-              return false;
-            }
-            remove(d.entries);
-            d.history.unshift({ timestamp: new Date().toISOString(), itemId: id, action: 'item_deleted', details: `final: ${it.status}` });
-          });
+          edit(items => removeItem(items, id),
+            [{ itemId: id, action: 'item_deleted', details: `final: ${it.status}` }], 'Deleted');
           setConfirm(null);
-          triggerSave('Deleted');
         },
       });
     },
@@ -459,76 +405,53 @@ function App() {
 
   const submitItemDialog = (vals) => {
     if (itemDialog.mode === 'edit') {
-      mutate(d => {
-        const x = findItem(d.entries, itemDialog.itemId);
-        if (!x) return;
-        const before = { priority: x.priority, status: x.status };
-        Object.assign(x, vals);
-        if (before.status !== vals.status)
-          d.history.unshift({ timestamp: new Date().toISOString(), itemId: x.id, action: 'status_changed', details: `${before.status} → ${vals.status}` });
-        if (before.priority !== vals.priority)
-          d.history.unshift({ timestamp: new Date().toISOString(), itemId: x.id, action: 'priority_changed', details: `${before.priority} → ${vals.priority}` });
-      });
-      triggerSave('Saved');
+      const id = itemDialog.itemId;
+      const it = findLatest(id);
+      const log = [];
+      if (it && it.status !== vals.status)     log.push({ itemId: id, action: 'status_changed',   details: `${it.status} → ${vals.status}` });
+      if (it && it.priority !== vals.priority) log.push({ itemId: id, action: 'priority_changed', details: `${it.priority} → ${vals.priority}` });
+      edit(items => editItem(items, id, old => ({ ...old, ...vals })), log, 'Saved');
     } else {
-      mutate(d => {
-        const node = { id: null, level: 1, ...vals, children: [], collapsed: false };
-        if (itemDialog.mode === 'add-child' && itemDialog.parentId) {
-          const parent = findItem(d.entries, itemDialog.parentId);
-          if (parent) {
-            parent.children = parent.children || [];
-            node.id = newItemId(parent.children, node.title, parent.id);
-            node.level = (parent.level || 1) + 1;
-            parent.children.push(node);
-            setExpandedMap(m => ({ ...m, [parent.id]: true }));
-          }
-        } else {
-          node.id = newItemId(d.entries, node.title);
-          d.entries.push(node);
-        }
-        d.history.unshift({ timestamp: new Date().toISOString(), itemId: node.id, action: 'item_created', details: vals.title });
-      });
-      triggerSave('Added');
+      const parentId = itemDialog.mode === 'add-child' ? itemDialog.parentId : null;
+      const parent   = parentId && findLatest(parentId);
+      const siblings = parent ? parent.children || [] : latestData.current.entries;
+      const node = {
+        ...vals, id: newItemId(siblings, vals.title, parent?.id),
+        level: parent ? (parent.level || 1) + 1 : 1, children: [], collapsed: false,
+      };
+      // The parent can be gone if the file was reloaded meanwhile: then add to the top level.
+      edit(items => parent
+        ? editItem(items, parentId, old => ({ ...old, children: [...siblings, node] }))
+        : [...items, node],
+        [{ itemId: node.id, action: 'item_created', details: vals.title }], 'Added');
+      if (parent) setExpandedMap(m => ({ ...m, [parentId]: true }));
     }
     setItemDialog(null);
   };
 
   const setExpanded = (id, val) => setExpandedMap(m => ({ ...m, [id]: val }));
 
-  const tagsList = useMemoMain(() => allTags(data.entries),          [data]);
-  const counts   = useMemoMain(() => countByStatus(data.entries),    [data]);
+  const tagsList = useMemoMain(() => allTags(data.entries),          [data.entries]);
+  const counts   = useMemoMain(() => countByStatus(data.entries),    [data.entries]);
 
-  const filtered = useMemoMain(() => {
-    const f = { ...filters, text: filters.text?.trim() || '' };
-    const noFilters = !f.statuses?.length && !f.priorities?.length && !f.tags?.length && !f.dueRange && !f.text;
-    let tree = noFilters ? data.entries : filterTree(data.entries, f);
-    tree = structuredClone(tree);
-    if (tweaks.sort_mode === 'priority') {
-      function sortRecur(list) {
-        list.sort((a, b) => PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority));
-        list.forEach(it => it.children?.length && sortRecur(it.children));
-      }
-      sortRecur(tree);
-    }
-    if (f.scope === 'top') tree = tree.map(it => ({ ...it, children: [] }));
-    return tree;
-  }, [data, filters, tweaks.sort_mode]);
+  // Typing stays quick in a large backlog: the list may follow a moment later.
+  const shownFilters = React.useDeferredValue(filters);
+  const query   = shownFilters.text?.trim() || '';
+  const topOnly = shownFilters.scope === 'top';
+  const matches = useMemoMain(() => matchItems(data.entries, shownFilters), [data.entries, shownFilters]);
+  const rows    = useMemoMain(() => flattenRows(data.entries, {
+    matches, topOnly, expandedMap, searching: !!query, byPriority: tweaks.sort_mode === 'priority',
+  }), [data.entries, matches, topOnly, expandedMap, query, tweaks.sort_mode]);
 
-  const filteredCount = useMemoMain(() => countAll(filtered),       [filtered]);
-  const totalCount    = useMemoMain(() => countAll(data.entries),    [data]);
+  const totalCount    = useMemoMain(() => countAll(data.entries), [data.entries]);
+  const filteredCount = topOnly ? rows.length : matches ? matches.size : totalCount;
   const archiveMatchCount = useMemoMain(() => {
-    if (!filters.text?.trim()) return 0;
-    const q = filters.text.trim().toLowerCase();
+    if (!query) return 0;
+    const q = query.toLowerCase();
     let count = 0;
-    walkTree(archiveData.entries, (item) => {
-      if (item.title.toLowerCase().includes(q) ||
-          item.body?.toLowerCase().includes(q) ||
-          item.tags?.some(t => t.toLowerCase().includes(q))) {
-        count++;
-      }
-    });
+    walkTree(archiveData.entries, (item) => { if (searchText(item).includes(q)) count++; });
     return count;
-  }, [filters.text, archiveData.entries]);
+  }, [query, archiveData.entries]);
 
   // ---- Keyboard shortcuts ----
   useEffectMain(() => {
@@ -586,13 +509,9 @@ function App() {
   // ---- Import entries from parsed content ----
   const handleImport = ({ entries, history }) => {
     assignIds(entries); // a JSON export can hold IDs from another session
-    mutate(d => {
-      d.entries = entries;
-      if (history?.length) d.history = [...history, ...d.history];
-      d.history.unshift({ timestamp: new Date().toISOString(), itemId: 'system', action: 'imported', details: `${entries.length} top-level entries` });
-    });
+    if (history?.length) setData(d => ({ ...d, history: [...history, ...d.history] }));
+    edit(() => entries, [{ itemId: 'system', action: 'imported', details: `${entries.length} top-level entries` }], 'Imported');
     setImportExportOpen(false);
-    triggerSave('Imported');
   };
 
   // ---- Archive functions ----
@@ -802,25 +721,23 @@ function App() {
             </div>
 
             <div className="content-scroll">
-              {filtered.length === 0 ? (
+              {rows.length === 0 ? (
                 <div className="empty-state">
                   <div className="empty-glyph">∅</div>
                   <div>{hasFilters ? 'No items match these filters.' : 'No items yet. Press n or click "+ New item" to start.'}</div>
                 </div>
               ) : (
                 <BacklogTree
-                  items={filtered}
-                  expandedMap={expandedMap}
+                  rows={rows}
                   setExpanded={setExpanded}
                   onMutate={onMutate}
-                  query={filters.text?.trim() || ''}
+                  query={query}
                   statusStyle={tweaks.status_style}
-                  manualOrder={tweaks.sort_mode === 'manual'}
                 />
               )}
-              {filters.text?.trim() && (
+              {query && (
                 <ArchiveSearchResults
-                  query={filters.text.trim()}
+                  query={query}
                   archiveEntries={archiveData.entries}
                   onRestore={handleRestoreItems}
                   onLoadArchive={loadArchive}
@@ -840,9 +757,7 @@ function App() {
           onForceSave={() => triggerSave('Force-saved')}
           onForceBackup={() => triggerSave('Force-backed up')}
           onCompact={() => {
-            mutate(d => {
-              if (d.history.length > 200) d.history = d.history.slice(0, 200);
-            });
+            setData(d => ({ ...d, history: d.history.slice(0, 200) }));
             triggerSave('History compacted');
           }}
           onRestore={handleRestore}
@@ -1049,6 +964,8 @@ function Header({ view, setView, saveState, saveLabel, storageMode, searchValue,
 }
 
 // ----- Import / Export dialog -----
+const PREVIEW_LENGTH = 100000; // characters
+
 function ImportExportDialog({ open, data, storageMode, onClose, onImport, showToast }) {
   const { useState: useStateD, useEffect: useEffectD, useRef: useRefD } = React;
   const [tab, setTab]         = useStateD('md');
@@ -1067,9 +984,9 @@ function ImportExportDialog({ open, data, storageMode, onClose, onImport, showTo
   }, [open, data]);
 
   const jsonContent = React.useMemo(() => {
-    if (!data) return '';
+    if (!open || !data) return '';
     return JSON.stringify({ entries: data.entries, history: data.history, meta: data.meta }, null, 2);
-  }, [data]);
+  }, [open, data]);
 
   const currentContent = tab === 'md' ? mdContent : jsonContent;
   const filename       = tab === 'md' ? 'backlog.md' : 'backlog_export.json';
@@ -1136,7 +1053,8 @@ function ImportExportDialog({ open, data, storageMode, onClose, onImport, showTo
               : <><Icon name="copy"  size={13}/> <span>Copy</span></>}
           </button>
         </div>
-        <pre className="export-pre">{currentContent || '…generating…'}</pre>
+        <pre className="export-pre">{currentContent.slice(0, PREVIEW_LENGTH) || '…generating…'}{currentContent.length > PREVIEW_LENGTH
+          && '\n\n… the preview ends here. Copy and Download include everything.'}</pre>
       </div>
       <div className="dlg-foot">
         <div>
@@ -1174,13 +1092,7 @@ function ArchiveSearchResults({ query, archiveEntries, onRestore, onLoadArchive,
   const matches = [];
   if (query) {
     const q = query.toLowerCase();
-    walkTree(archiveEntries, (item) => {
-      if (item.title.toLowerCase().includes(q) ||
-          item.body?.toLowerCase().includes(q) ||
-          item.tags?.some(t => t.toLowerCase().includes(q))) {
-        matches.push(item);
-      }
-    });
+    walkTree(archiveEntries, (item) => { if (searchText(item).includes(q)) matches.push(item); });
   }
 
   if (loading) {

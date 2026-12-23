@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import sys
+import time
 from datetime import datetime, timezone
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
@@ -150,38 +151,69 @@ def write_archive(content: str) -> dict:
     return {"ok": True, "checksum": meta["checksum"] if meta else "", "saved": meta["saved"] if meta else ""}
 
 
-def rotate_backups():
-    files = sorted(CONFIG.backups_dir.glob("backlog_*.md"), key=lambda p: p.stat().st_mtime)
-    if not files:
-        return
-    now = datetime.now(timezone.utc)
-    for f in files[:-1]:  # never delete the most recent
-        age_days = (now.timestamp() - f.stat().st_mtime) / 86400
-        if age_days <= 7:
-            continue
-        day = f.name.split("_")[1]  # YYYY-MM-DD
-        same_day = [x for x in files if x.name.startswith(f"backlog_{day}")]
-        if f != max(same_day, key=lambda p: p.stat().st_mtime):
-            f.unlink()
+# Same rules as the desktop app, see src-tauri/store/src/backups.rs.
+BACKUP_NAME = re.compile(r"backlog_(\d{4}-\d\d-\d\d)[_-](\d\d-\d\d-\d\d)(?:-(\d{3}))?\.md", re.ASCII)
+HOUR = 3600
+DAY = 24 * HOUR
+
+
+def backup_time(name: str) -> float | None:
+    """Time in a backup's name, or None if this is not a backup.
+
+    Such a name cannot contain a path, so it is also safe to use in one.
+    """
+    m = BACKUP_NAME.fullmatch(name)
+    if not m:
+        return None
+    try:
+        t = datetime.strptime(f"{m[1]} {m[2]}", "%Y-%m-%d %H-%M-%S").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    return t.timestamp() + int(m[3] or 0) / 1000
+
+
+def scan_backups() -> list:
+    """(time, path) of every backup, newest first."""
+    found = [(backup_time(p.name), p) for p in CONFIG.backups_dir.glob("backlog_*.md")]
+    return sorted((x for x in found if x[0] is not None), reverse=True)
+
+
+def rotate_backups(now: float | None = None):
+    """Keep everything from the last hour, then the newest per hour for 7 days, then the
+    newest per day until day 30. The newest backup always stays."""
+    now = time.time() if now is None else now
+    hours, days = set(), set()
+    for i, (t, path) in enumerate(scan_backups()):
+        age = now - t
+        first_of_hour, first_of_day = t // HOUR not in hours, t // DAY not in days
+        hours.add(t // HOUR)
+        days.add(t // DAY)
+        keep = (i == 0 or age <= HOUR or (age <= 7 * DAY and first_of_hour)
+                or (age <= 30 * DAY and first_of_day))
+        if not keep:
+            path.unlink(missing_ok=True)
 
 
 def list_backups() -> list:
     result = []
-    for f in sorted(CONFIG.backups_dir.glob("backlog_*.md"), key=lambda p: p.stat().st_mtime, reverse=True):
-        text = f.read_text(encoding="utf-8")
-        _, _, meta = parse_markdown_sections(text)
+    for t, path in scan_backups():
+        # The marker is at the end, so there is no need to read the whole file.
+        with open(path, "rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            f.seek(max(0, size - 512))
+            valid = b"<!-- saved:" in f.read()
         result.append({
-            "name": f.name,
-            "size": f.stat().st_size,
-            "timestamp": datetime.fromtimestamp(f.stat().st_mtime, tz=timezone.utc).isoformat(),
-            "valid": meta is not None,
+            "name": path.name,
+            "size": size,
+            "timestamp": datetime.fromtimestamp(t, tz=timezone.utc).isoformat(),
+            "valid": valid,
         })
     return result
 
 
 def restore_backup(name: str) -> dict:
     src = CONFIG.backups_dir / name
-    if not src.exists():
+    if backup_time(name) is None or not src.exists():
         return {"ok": False, "error": "Backup not found"}
     text = src.read_text(encoding="utf-8")
     parse_markdown_sections(text)  # validate readable
@@ -353,8 +385,10 @@ class Handler(BaseHTTPRequestHandler):
 
         if path.startswith("/api/backups/"):
             name = path[len("/api/backups/"):]
-            backup_path = CONFIG.backups_dir / name
-            self._file_response(backup_path, "text/markdown")
+            if backup_time(name) is None:
+                self._json_response({"error": "Not found"}, 404)
+                return
+            self._file_response(CONFIG.backups_dir / name, "text/markdown")
             return
 
         if path == "/api/stats":

@@ -93,7 +93,7 @@ G40 to G43 are old bugs in the shared page, found while writing the tests.
 Not tested automatically: the system dialogs, and drag and drop with a real mouse on
 macOS and Windows. Both are in the manual checklist.
 
-### Phase 4: large backlogs
+### Phase 4: large backlogs (done)
 
 | ID | Change | Tests |
 |----|--------|-------|
@@ -103,9 +103,28 @@ macOS and Windows. Both are in the manual checklist.
 | G26 | Render only the rows on screen; keep keyboard use and drag and drop | P2, E6 |
 | G27 | Cached search text; typing has priority over results | P2, J8 |
 | G39 | Apply the new retention rule in `server.py` too | S4, P3 |
-| G29 | Cache serialized text per item, only if saving misses its budget | P3 |
+| G29 | Not needed: saving is within its budget. Cache serialized text per item only if that changes | P3 |
+| G44 | An item with more than about 65,000 lines below it could not be saved | J1 |
+| G45 | A save during "Load from disk" could overwrite the version being loaded | E3 |
+| G46 | `server.py` could read and restore files outside `backups/` through a crafted name | S4 |
+| G47 | The JSON export was built on every edit, even with the dialog closed | P2 |
 
-G24 comes first: it is a small change that removes the worst case.
+G44 to G47 are old bugs, found on the way.
+
+Results in the real app, release build, on an Apple Silicon Mac:
+
+| Items | File | Open | Edit | Search | Save | Rows in the DOM |
+|------:|-----:|-----:|-----:|-------:|-----:|----------------:|
+| 10,000 before | 1.9 MB | 1,202 ms | 1,369 ms | 4,110 ms | 779 ms | 10,000 |
+| 10,000 now | 1.9 MB | 133 ms | 10 ms | 16 ms | 67 ms | 36 |
+| 100,000 now | 19.5 MB | 685 ms | 57 ms | 62 ms | 464 ms | 36 |
+
+The Windows test computer is within every budget too. The Linux one was busy with other
+work: 10,000 items were within budget except for edit (61 ms) and search (114 ms).
+Measure it again when it is idle.
+
+With very long details, saving misses the budget: 0.3 s for 13 MB and 3.1 s for 128 MB.
+The time grows with the file size, because the whole file is written each time.
 
 ### Phase 5: stress and sanitizers
 

@@ -224,3 +224,27 @@ test('J7: the desktop backend loads, saves, moves and reports conflicts', async 
   await assert.rejects(Storage.connect(), /No folder/);
   await Storage.save(await md('Still connected'));
 });
+
+test('J7: a change on disk that was not taken over is still a conflict', async () => {
+  const tauri = fakeTauri();
+  const { Storage, Parser } = loadApp({ __TAURI__: tauri });
+  const md = (...t) => Parser.serialize({ entries: t.map(x => item(x)), history: [] });
+  await Storage.detect();
+  await Storage.open();
+  await Storage.save(await md('A'));
+
+  tauri.calls.length = 0;
+  await Storage.save(await md('B'));
+  assert.deepEqual(tauri.calls, ['changed', 'save'], 'saving does not read the whole file back');
+
+  const external = tauri.files.backlog = await md('External');
+  assert.ok(await Storage.poll()); // the page was being edited, so it did not call accept()
+  await assert.rejects(Storage.save(await md('Mine')), { code: 'conflict' });
+  assert.ok(await Storage.poll(), 'offered again');
+  assert.equal(tauri.files.backlog, external);
+
+  (await Storage.poll()).accept();
+  tauri.files.backlog = '';
+  assert.equal(await Storage.poll(), null);
+  await assert.rejects(Storage.save(await md('Mine')), { code: 'conflict' }, 'an emptied file is a change too');
+});

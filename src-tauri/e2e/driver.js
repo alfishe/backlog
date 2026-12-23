@@ -11,7 +11,7 @@ const sleep = ms => new Promise(done => setTimeout(done, ms));
 
 const target = process.env.CARGO_TARGET_DIR || path.join(__dirname, '..', 'target');
 const binary = process.env.E2E_APP
-  || path.join(target, 'debug', 'personal-backlog' + (process.platform === 'win32' ? '.exe' : ''));
+  || path.join(target, process.env.E2E_PROFILE || 'debug', 'personal-backlog' + (process.platform === 'win32' ? '.exe' : ''));
 
 async function until(what, check, timeout = 15000) {
   const end = Date.now() + timeout;
@@ -105,9 +105,12 @@ class App {
 
   shows(text) { return until(`text "${text}"`, () => this.run(text => document.body.innerText.includes(text), text)); }
 
-  async add(title) {
+  // `meanwhile` runs just before the item is created, so before the save and most likely
+  // also before the next look for changes on disk.
+  async add(title, meanwhile = () => {}) {
     await this.click('New item');
     await this.type('[role=dialog] input', title);
+    await meanwhile();
     await this.click('Create item');
   }
 
