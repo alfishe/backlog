@@ -461,7 +461,7 @@ function AppearanceCard({ tweaks, setTweak }) {
   );
 }
 
-function AdminPage({ data, onClose, history, tweaks, setTweak, onForceSave, onForceBackup, onCompact, onRestore, onDownloadBackup, archiveData, onArchiveItems, onRestoreItems, onViewItem }) {
+function AdminPage({ data, onClose, history, tweaks, setTweak, onForceSave, onForceBackup, onCompact, onRestore, onChangeFolder, onDownloadBackup, archiveData, onArchiveItems, onRestoreItems, onViewItem }) {
   const [previewBackup, setPreviewBackup] = useState(null);
 
   const counts = countByStatus(data.entries);
@@ -546,6 +546,15 @@ function AdminPage({ data, onClose, history, tweaks, setTweak, onForceSave, onFo
                 <span className="action-meta">{data.meta.historyCount.toLocaleString()} events · {fmtBytes(data.health.historySize)} · since {fmtShortDate(data.health.historyOldest)}</span>
               </span>
             </button>
+            {onChangeFolder && (
+              <button className="action-btn" onClick={onChangeFolder}>
+                <Icon name="folder" size={14}/>
+                <span className="action-text">
+                  <span className="action-label">Change folder…</span>
+                  <span className="action-meta">open a backlog from another folder</span>
+                </span>
+              </button>
+            )}
           </div>
         </section>
 

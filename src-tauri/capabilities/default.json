@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "The page can call only the commands defined by this app.",
+  "windows": ["main"],
+  "permissions": []
+}

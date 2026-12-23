@@ -104,7 +104,7 @@ function App() {
 
         if (mode === 'local') { setIsLoading(false); return; }
 
-        if (mode === 'direct') {
+        if (mode === 'direct' || mode === 'desktop') {
           // Try silent reconnect — works if permission is still active from a previous session.
           const ok = await Storage.tryAutoConnect();
           if (!ok) {
@@ -185,6 +185,10 @@ function App() {
 
   // ---- Connect to backlog.md (user-triggered, called from the connect banner) ----
   const handleConnect = async () => {
+    if (isDirtyRef.current && !loadError) {
+      showToast('Wait until your changes are saved', 'warn');
+      return;
+    }
     try {
       await Storage.connect();
     } catch (e) {
@@ -192,7 +196,9 @@ function App() {
       return;
     }
     setNeedsConnect(false);
+    setArchiveData({ entries: [], history: [] });
     await handleRetryLoad();
+    if (view === 'admin') loadArchive();
   };
 
   // ---- Real async save ----
@@ -205,10 +211,11 @@ function App() {
     saveTimerRef.current = setTimeout(async () => {
       const d  = latestData.current;
       const em = latestExpandedMap.current;
+      let warning;
       try {
         if (Storage.mode !== 'local') {
           const content = await Parser.serialize({ entries: d.entries, history: d.history });
-          await Storage.save(content, options);
+          ({ warning } = await Storage.save(content, options));
         }
         saveLocalState(em, tweaks);
         if (seq !== editSeqRef.current) return; // edited while saving: the next save is already due
@@ -220,7 +227,8 @@ function App() {
           health: { ...prev.health, lastSave: now },
           meta:   { ...prev.meta,   saved: now },
         }));
-        if (label) showToast(label);
+        if (warning) showToast(warning, 'warn');
+        else if (label) showToast(label);
       } catch (e) {
         setSaveState(prev => ({ ...prev, status: 'error' }));
         if (e.code === 'conflict') askConflict();
@@ -634,7 +642,9 @@ function App() {
       {needsConnect && (
         <div className="banner info">
           <Icon name="folder" size={14}/>
-          No <code className="mono">backlog.md</code> connected — grant one-time folder access, then reloads are silent.
+          {storageMode === 'desktop'
+            ? <span>Choose a folder for <code className="mono">backlog.md</code>. An existing file is opened, otherwise a new one is created.</span>
+            : <span>No <code className="mono">backlog.md</code> connected — grant one-time folder access, then reloads are silent.</span>}
           <button className="btn-primary" style={{marginLeft:'auto',flexShrink:0,fontSize:12,padding:'3px 10px'}}
             onClick={handleConnect}>Open folder…</button>
         </div>
@@ -645,6 +655,9 @@ function App() {
           <Icon name="warn" size={14}/>
           <span><strong>Backlog not loaded, so saving is off.</strong> {loadError}</span>
           <button className="banner-close" onClick={handleRetryLoad}>Retry</button>
+          {storageMode === 'desktop' && (
+            <button className="banner-close" style={{ marginLeft: 0 }} onClick={handleConnect}>Choose another folder…</button>
+          )}
         </div>
       )}
 
@@ -751,6 +764,7 @@ function App() {
             triggerSave('History compacted');
           }}
           onRestore={handleRestore}
+          onChangeFolder={storageMode === 'desktop' ? handleConnect : null}
           onDownloadBackup={(name) => {
             if (Storage.mode === 'api') {
               const a = document.createElement('a');
@@ -904,7 +918,7 @@ const THEME_META  = { system: { icon: 'monitor', label: 'System' }, light: { ico
 
 function Header({ view, setView, saveState, saveLabel, storageMode, searchValue, onSearch, onOpenImportExport, theme, onSetTheme }) {
   const themeMeta = THEME_META[theme] || THEME_META.system;
-  const modeIcon = storageMode === 'api' ? '⚡' : storageMode === 'direct' ? '📁' : storageMode === 'browser' ? '🌐' : '💾';
+  const modeIcon = storageMode === 'desktop' ? '🖥️' : storageMode === 'api' ? '⚡' : storageMode === 'direct' ? '📁' : storageMode === 'browser' ? '🌐' : '💾';
   return (
     <header className="header">
       <div className="brand">

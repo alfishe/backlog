@@ -93,8 +93,8 @@ wry 0.58.2 and tao 0.38.0, except where noted.
 | ID | Fact | Consequence |
 |----|------|-------------|
 | T1 | WebKit has no `showDirectoryPicker` | macOS and Linux would fall back to IndexedDB |
-| T2 | Tauri serves `index.html` for unknown paths | `/api/health` returns 200, so the app wrongly picks `ApiBackend` |
-| T3 | wry has no handler for `prompt()` and `alert()` on macOS | "Insert link" does nothing, and import errors stay hidden. Confirm in the spike |
+| T2 | Tauri serves `index.html` for unknown paths | `/api/health` could look like a working server. Our security policy blocks the request, but detection must not depend on that |
+| T3 | wry has no handler for `prompt()` and `alert()` on macOS | "Insert link" does nothing, and import errors stay hidden |
 | T4 | Tauri replaces the drag-and-drop handler on Windows by default | Reordering breaks unless `dragDropEnabled` is `false` |
 | T5 | Downloads and `target="_blank"` links need handling by the host app | Export and external links cannot be relied on |
 | T6 | tao only learns about a macOS quit in `applicationWillTerminate` | Quitting from the Dock or by logging out cannot be delayed |
@@ -136,7 +136,20 @@ What this shows:
   for 7 days. At 2.1 MB and 200 saves a day, that is about 3 GB.
 - **Listing backups reads every backup file in full.**
 
-WebKit was not measured. The numbers show proportions, not limits per platform.
+### In the real web views
+
+Measured with the probe app from phase 1, single runs, every item expanded. The
+machines differ, so compare the rows, not the systems.
+
+| Items | macOS (WKWebView) | Linux (WebKitGTK, no GPU) | Windows (WebView2) |
+|------:|------------------:|--------------------------:|-------------------:|
+| 1,000, first render | 0.9 s | 2.0 s | 1.0 s |
+| 5,000, first render | 5.4 s | 8.9 s | 5.6 s |
+| 10,000, first render | 15.3 s | 19.5 s | 10.4 s |
+| 10,000, update | 1.4 s | 1.2 s | 1.3 s |
+
+Every web view is much slower here than desktop Chrome was. Without rendering only the
+visible rows (G26), 10,000 items are not usable.
 
 ## 6. Where the existing docs are out of date
 

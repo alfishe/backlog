@@ -3741,13 +3741,116 @@ const BrowserStorageBackend = {
   }
 };
 
+// ---- Desktop Backend (Tauri app) ----
+// Files are handled in Rust (src-tauri/store). `rev` identifies the exact file content
+// a write is based on; the write is refused if the file has changed since.
+const TauriBackend = {
+  _backlogRev: '',
+  _archiveRev: '',
+  async detect() {
+    return typeof window.__TAURI__?.core?.invoke === 'function';
+  },
+  async _call(command, args) {
+    try {
+      return await window.__TAURI__.core.invoke(command, args);
+    } catch (e) {
+      throw Object.assign(new Error(e?.message || String(e)), {
+        code: e?.code
+      });
+    }
+  },
+  async tryAutoConnect() {
+    return !!(await this._call('current_folder'));
+  },
+  async connect() {
+    if (!(await this._call('choose_folder'))) throw new Error('No folder was selected');
+  },
+  async load() {
+    const file = await this._call('load', {
+      doc: 'backlog'
+    });
+    this._backlogRev = file.rev;
+    return file;
+  },
+  async loadArchive() {
+    const file = await this._call('load', {
+      doc: 'archive'
+    });
+    this._archiveRev = file.rev;
+    return file;
+  },
+  changed() {
+    return this._call('changed', {
+      rev: this._backlogRev
+    });
+  },
+  _saved({
+    rev,
+    backup_error
+  }) {
+    this._backlogRev = rev;
+    return {
+      ok: true,
+      warning: backup_error && `Saved, but the backup failed: ${backup_error}`
+    };
+  },
+  async save(content) {
+    return this._saved(await this._call('save', {
+      content,
+      expected: this._backlogRev
+    }));
+  },
+  async _move(direction, backlog, archive) {
+    const moved = await this._call('move_items', {
+      direction,
+      backlog,
+      archive,
+      expectedBacklog: this._backlogRev,
+      expectedArchive: this._archiveRev
+    });
+    this._archiveRev = moved.archive_rev;
+    return this._saved(moved.backlog);
+  },
+  saveArchive(backlog, archive) {
+    return this._move('archive', backlog, archive);
+  },
+  restoreFromArchive(backlog, archive) {
+    return this._move('restore', backlog, archive);
+  },
+  async listBackups() {
+    try {
+      return await this._call('list_backups');
+    } catch {
+      return [];
+    }
+  },
+  async restoreBackup(name) {
+    return this._saved(await this._call('restore_backup', {
+      name
+    }));
+  },
+  async getHealthInfo() {
+    try {
+      return await this._call('health');
+    } catch {
+      return {};
+    }
+  }
+};
+
 // ---- Storage — detect backend and delegate ----
 const Storage = {
   backend: null,
   mode: 'local',
-  // 'api' | 'direct' | 'local'
+  // 'desktop' | 'api' | 'direct' | 'browser' | 'local'
 
   async detect() {
+    // First: the app window also answers unknown URLs, which can look like a server.
+    if (await TauriBackend.detect()) {
+      this.backend = TauriBackend;
+      this.mode = 'desktop';
+      return 'desktop';
+    }
     if (await ApiBackend.detect()) {
       this.backend = ApiBackend;
       this.mode = 'api';
@@ -3767,20 +3870,16 @@ const Storage = {
     return 'local';
   },
   // Try to reconnect silently (no user gesture). Returns true if connected.
-  // For API mode this is always true; for Direct it checks the stored handle.
+  // Only backends that need a folder can answer false.
   async tryAutoConnect() {
-    if (this.backend === DirectBackend) return DirectBackend.tryAutoConnect();
-    return true;
+    return this.backend.tryAutoConnect ? this.backend.tryAutoConnect() : true;
   },
-  // Explicit connect — call from a user-gesture handler (button click).
-  async connect() {
-    if (this.backend === DirectBackend) await DirectBackend.connect();
-  },
-  // True only when a backend is detected AND fully initialised (dirHandle set for Direct).
-  isConnected() {
-    if (!this.backend) return false;
-    if (this.backend === DirectBackend) return !!DirectBackend.dirHandle;
-    return true;
+  // Let the user pick a folder. Call it from a user-gesture handler (button click).
+  connect() {
+    return this._exclusive(async () => {
+      await this.backend.connect?.();
+      this._seen = this._archiveSeen = null; // nothing from the new folder is loaded yet
+    });
   },
   // Text last known to be on disk. null means it was never read successfully,
   // and then writing is refused.
@@ -3853,6 +3952,7 @@ const Storage = {
   poll() {
     return this._exclusive(async () => {
       if (this._seen === null) return null;
+      if (this.backend.changed && !(await this.backend.changed())) return null;
       const content = (await this.backend.load())?.content;
       if (!content || sameContent(content, this._seen)) return null;
       const parsed = await parseOrThrow(content, 'backlog.md');
@@ -4026,7 +4126,7 @@ async function buildDataFromStorage(parsed, backups, storageMode, sizeInfo = {})
   const historyOldest = history.length > 0 ? history[history.length - 1].timestamp : null;
   const backupDirSize = backups.reduce((s, b) => s + (b.size || 0), 0);
   const historySize = new TextEncoder().encode(JSON.stringify(history)).length;
-  const modeLabel = storageMode === 'api' ? 'API server' : storageMode === 'direct' ? 'Direct (File System API)' : storageMode === 'browser' ? 'Browser storage (IndexedDB)' : 'localStorage only';
+  const modeLabel = storageMode === 'desktop' ? 'Desktop app' : storageMode === 'api' ? 'API server' : storageMode === 'direct' ? 'Direct (File System API)' : storageMode === 'browser' ? 'Browser storage (IndexedDB)' : 'localStorage only';
   return {
     entries,
     history,
@@ -4064,6 +4164,7 @@ async function buildDataFromStorage(parsed, backups, storageMode, sizeInfo = {})
 }
 Object.assign(window, {
   Parser,
+  TauriBackend,
   ApiBackend,
   DirectBackend,
   BrowserStorageBackend,
@@ -5724,6 +5825,7 @@ function DialogHeader({
     id: id,
     className: "dlg-title"
   }, title)), onClose && /*#__PURE__*/React.createElement("button", {
+    type: "button",
     className: "dlg-close",
     onClick: onClose,
     "aria-label": "Close"
@@ -6838,6 +6940,7 @@ function AdminPage({
   onForceBackup,
   onCompact,
   onRestore,
+  onChangeFolder,
   onDownloadBackup,
   archiveData,
   onArchiveItems,
@@ -6929,7 +7032,19 @@ function AdminPage({
     className: "action-label"
   }, "Compact history"), /*#__PURE__*/React.createElement("span", {
     className: "action-meta"
-  }, data.meta.historyCount.toLocaleString(), " events \xB7 ", fmtBytes(data.health.historySize), " \xB7 since ", fmtShortDate(data.health.historyOldest)))))), /*#__PURE__*/React.createElement(StatsOverview, {
+  }, data.meta.historyCount.toLocaleString(), " events \xB7 ", fmtBytes(data.health.historySize), " \xB7 since ", fmtShortDate(data.health.historyOldest)))), onChangeFolder && /*#__PURE__*/React.createElement("button", {
+    className: "action-btn",
+    onClick: onChangeFolder
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "folder",
+    size: 14
+  }), /*#__PURE__*/React.createElement("span", {
+    className: "action-text"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "action-label"
+  }, "Change folder\u2026"), /*#__PURE__*/React.createElement("span", {
+    className: "action-meta"
+  }, "open a backlog from another folder"))))), /*#__PURE__*/React.createElement(StatsOverview, {
     dataStats: data.stats,
     mostActiveProject: data.stats.mostActiveProject,
     history: history
@@ -7363,7 +7478,7 @@ function App() {
           setIsLoading(false);
           return;
         }
-        if (mode === 'direct') {
+        if (mode === 'direct' || mode === 'desktop') {
           // Try silent reconnect — works if permission is still active from a previous session.
           const ok = await Storage.tryAutoConnect();
           if (!ok) {
@@ -7457,6 +7572,10 @@ function App() {
 
   // ---- Connect to backlog.md (user-triggered, called from the connect banner) ----
   const handleConnect = async () => {
+    if (isDirtyRef.current && !loadError) {
+      showToast('Wait until your changes are saved', 'warn');
+      return;
+    }
     try {
       await Storage.connect();
     } catch (e) {
@@ -7464,7 +7583,12 @@ function App() {
       return;
     }
     setNeedsConnect(false);
+    setArchiveData({
+      entries: [],
+      history: []
+    });
     await handleRetryLoad();
+    if (view === 'admin') loadArchive();
   };
 
   // ---- Real async save ----
@@ -7479,13 +7603,16 @@ function App() {
     saveTimerRef.current = setTimeout(async () => {
       const d = latestData.current;
       const em = latestExpandedMap.current;
+      let warning;
       try {
         if (Storage.mode !== 'local') {
           const content = await Parser.serialize({
             entries: d.entries,
             history: d.history
           });
-          await Storage.save(content, options);
+          ({
+            warning
+          } = await Storage.save(content, options));
         }
         saveLocalState(em, tweaks);
         if (seq !== editSeqRef.current) return; // edited while saving: the next save is already due
@@ -7506,7 +7633,7 @@ function App() {
             saved: now
           }
         }));
-        if (label) showToast(label);
+        if (warning) showToast(warning, 'warn');else if (label) showToast(label);
       } catch (e) {
         setSaveState(prev => ({
           ...prev,
@@ -8053,9 +8180,11 @@ function App() {
   }, /*#__PURE__*/React.createElement(Icon, {
     name: "folder",
     size: 14
-  }), "No ", /*#__PURE__*/React.createElement("code", {
+  }), storageMode === 'desktop' ? /*#__PURE__*/React.createElement("span", null, "Choose a folder for ", /*#__PURE__*/React.createElement("code", {
     className: "mono"
-  }, "backlog.md"), " connected \u2014 grant one-time folder access, then reloads are silent.", /*#__PURE__*/React.createElement("button", {
+  }, "backlog.md"), ". An existing file is opened, otherwise a new one is created.") : /*#__PURE__*/React.createElement("span", null, "No ", /*#__PURE__*/React.createElement("code", {
+    className: "mono"
+  }, "backlog.md"), " connected \u2014 grant one-time folder access, then reloads are silent."), /*#__PURE__*/React.createElement("button", {
     className: "btn-primary",
     style: {
       marginLeft: 'auto',
@@ -8073,7 +8202,13 @@ function App() {
   }), /*#__PURE__*/React.createElement("span", null, /*#__PURE__*/React.createElement("strong", null, "Backlog not loaded, so saving is off."), " ", loadError), /*#__PURE__*/React.createElement("button", {
     className: "banner-close",
     onClick: handleRetryLoad
-  }, "Retry")), showWarning && /*#__PURE__*/React.createElement("div", {
+  }, "Retry"), storageMode === 'desktop' && /*#__PURE__*/React.createElement("button", {
+    className: "banner-close",
+    style: {
+      marginLeft: 0
+    },
+    onClick: handleConnect
+  }, "Choose another folder\u2026")), showWarning && /*#__PURE__*/React.createElement("div", {
     className: "banner warn"
   }, /*#__PURE__*/React.createElement(Icon, {
     name: "warn",
@@ -8170,6 +8305,7 @@ function App() {
       triggerSave('History compacted');
     },
     onRestore: handleRestore,
+    onChangeFolder: storageMode === 'desktop' ? handleConnect : null,
     onDownloadBackup: name => {
       if (Storage.mode === 'api') {
         const a = document.createElement('a');
@@ -8411,7 +8547,7 @@ function Header({
   onSetTheme
 }) {
   const themeMeta = THEME_META[theme] || THEME_META.system;
-  const modeIcon = storageMode === 'api' ? '⚡' : storageMode === 'direct' ? '📁' : storageMode === 'browser' ? '🌐' : '💾';
+  const modeIcon = storageMode === 'desktop' ? '🖥️' : storageMode === 'api' ? '⚡' : storageMode === 'direct' ? '📁' : storageMode === 'browser' ? '🌐' : '💾';
   return /*#__PURE__*/React.createElement("header", {
     className: "header"
   }, /*#__PURE__*/React.createElement("div", {

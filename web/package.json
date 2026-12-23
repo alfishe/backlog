@@ -11,6 +11,7 @@
   },
   "scripts": {
     "build": "node bundle.js index.html ../webapp/index-style-v2.html",
-    "test": "node --test \"test/*.test.js\""
+    "test": "node --test \"test/*.test.js\"",
+    "build:desktop": "node bundle.js --desktop index.html dist/index.html"
   }
 }

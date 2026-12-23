@@ -35,6 +35,7 @@ Independent jobs run in parallel. A bug fix starts with a test that fails.
 | J5 | Archive and restore write in the safe order; a failure after the first write loses nothing |
 | J6 | The same file always gives the same IDs, also with duplicate titles; restore finds the original parent after a reload; a renamed parent gives a warning |
 | J7 | Inside Tauri, `TauriBackend` is chosen even if `/api/health` returns 200 |
+| J9 | Every button in a dialog has a type, so Enter saves the item |
 | J8 | New edit, filter and sort code gives the same result as the old code on random data |
 
 `TauriBackend` tests use a fake `invoke`. The real one is covered end to end.

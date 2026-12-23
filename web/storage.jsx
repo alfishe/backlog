@@ -635,12 +635,91 @@ const BrowserStorageBackend = {
   },
 };
 
+// ---- Desktop Backend (Tauri app) ----
+// Files are handled in Rust (src-tauri/store). `rev` identifies the exact file content
+// a write is based on; the write is refused if the file has changed since.
+const TauriBackend = {
+  _backlogRev: '',
+  _archiveRev: '',
+
+  async detect() {
+    return typeof window.__TAURI__?.core?.invoke === 'function';
+  },
+
+  async _call(command, args) {
+    try { return await window.__TAURI__.core.invoke(command, args); }
+    catch (e) { throw Object.assign(new Error(e?.message || String(e)), { code: e?.code }); }
+  },
+
+  async tryAutoConnect() {
+    return !!(await this._call('current_folder'));
+  },
+
+  async connect() {
+    if (!(await this._call('choose_folder'))) throw new Error('No folder was selected');
+  },
+
+  async load() {
+    const file = await this._call('load', { doc: 'backlog' });
+    this._backlogRev = file.rev;
+    return file;
+  },
+
+  async loadArchive() {
+    const file = await this._call('load', { doc: 'archive' });
+    this._archiveRev = file.rev;
+    return file;
+  },
+
+  changed() {
+    return this._call('changed', { rev: this._backlogRev });
+  },
+
+  _saved({ rev, backup_error }) {
+    this._backlogRev = rev;
+    return { ok: true, warning: backup_error && `Saved, but the backup failed: ${backup_error}` };
+  },
+
+  async save(content) {
+    return this._saved(await this._call('save', { content, expected: this._backlogRev }));
+  },
+
+  async _move(direction, backlog, archive) {
+    const moved = await this._call('move_items', {
+      direction, backlog, archive,
+      expectedBacklog: this._backlogRev, expectedArchive: this._archiveRev,
+    });
+    this._archiveRev = moved.archive_rev;
+    return this._saved(moved.backlog);
+  },
+  saveArchive(backlog, archive)        { return this._move('archive', backlog, archive); },
+  restoreFromArchive(backlog, archive) { return this._move('restore', backlog, archive); },
+
+  async listBackups() {
+    try { return await this._call('list_backups'); } catch { return []; }
+  },
+
+  async restoreBackup(name) {
+    return this._saved(await this._call('restore_backup', { name }));
+  },
+
+  async getHealthInfo() {
+    try { return await this._call('health'); } catch { return {}; }
+  },
+};
+
 // ---- Storage — detect backend and delegate ----
 const Storage = {
   backend: null,
-  mode: 'local', // 'api' | 'direct' | 'local'
+  mode: 'local', // 'desktop' | 'api' | 'direct' | 'browser' | 'local'
 
   async detect() {
+    // First: the app window also answers unknown URLs, which can look like a server.
+    if (await TauriBackend.detect()) {
+      this.backend = TauriBackend;
+      this.mode    = 'desktop';
+      return 'desktop';
+    }
     if (await ApiBackend.detect()) {
       this.backend = ApiBackend;
       this.mode    = 'api';
@@ -661,22 +740,17 @@ const Storage = {
   },
 
   // Try to reconnect silently (no user gesture). Returns true if connected.
-  // For API mode this is always true; for Direct it checks the stored handle.
+  // Only backends that need a folder can answer false.
   async tryAutoConnect() {
-    if (this.backend === DirectBackend) return DirectBackend.tryAutoConnect();
-    return true;
+    return this.backend.tryAutoConnect ? this.backend.tryAutoConnect() : true;
   },
 
-  // Explicit connect — call from a user-gesture handler (button click).
-  async connect() {
-    if (this.backend === DirectBackend) await DirectBackend.connect();
-  },
-
-  // True only when a backend is detected AND fully initialised (dirHandle set for Direct).
-  isConnected() {
-    if (!this.backend) return false;
-    if (this.backend === DirectBackend) return !!DirectBackend.dirHandle;
-    return true;
+  // Let the user pick a folder. Call it from a user-gesture handler (button click).
+  connect() {
+    return this._exclusive(async () => {
+      await this.backend.connect?.();
+      this._seen = this._archiveSeen = null; // nothing from the new folder is loaded yet
+    });
   },
 
   // Text last known to be on disk. null means it was never read successfully,
@@ -751,6 +825,7 @@ const Storage = {
   poll() {
     return this._exclusive(async () => {
       if (this._seen === null) return null;
+      if (this.backend.changed && !(await this.backend.changed())) return null;
       const content = (await this.backend.load())?.content;
       if (!content || sameContent(content, this._seen)) return null;
       const parsed = await parseOrThrow(content, 'backlog.md');
@@ -886,7 +961,8 @@ async function buildDataFromStorage(parsed, backups, storageMode, sizeInfo = {})
   const historyOldest = history.length > 0 ? history[history.length - 1].timestamp : null;
   const backupDirSize = backups.reduce((s, b) => s + (b.size || 0), 0);
   const historySize   = new TextEncoder().encode(JSON.stringify(history)).length;
-  const modeLabel     = storageMode === 'api' ? 'API server'
+  const modeLabel     = storageMode === 'desktop' ? 'Desktop app'
+                      : storageMode === 'api' ? 'API server'
                       : storageMode === 'direct' ? 'Direct (File System API)'
                       : storageMode === 'browser' ? 'Browser storage (IndexedDB)'
                       : 'localStorage only';
@@ -924,6 +1000,7 @@ async function buildDataFromStorage(parsed, backups, storageMode, sizeInfo = {})
 
 Object.assign(window, {
   Parser,
+  TauriBackend,
   ApiBackend,
   DirectBackend,
   BrowserStorageBackend,

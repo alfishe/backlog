@@ -14,7 +14,9 @@
  *   - Leaves other remote URLs (fonts, etc.) untouched.
  *
  * Usage:
- *   node bundle.js <input.html> [output.html]
+ *   node bundle.js [--desktop] <input.html> [output.html]
+ *
+ *   --desktop  Leave out web fonts: the desktop app loads nothing from the network.
  *
  * Example:
  *   node bundle.js index.html ../webapp/index-style-v2.html
@@ -41,6 +43,7 @@ const CDN_SWAP = [
 // (react-dom URL also contains "react@")
 
 // ---- Helpers -----------------------------------------------------------------
+const desktop    = process.argv.includes('--desktop');
 const args       = process.argv.slice(2).filter(a => !a.startsWith('--'));
 
 if (args.length < 1) {
@@ -181,6 +184,8 @@ function compileInlineBabel(html) {
 console.log(`Reading ${inputPath}…`);
 let html = fs.readFileSync(inputPath, 'utf8');
 
+if (desktop) html = html.replace(/^.*<link\b[^>]*https:\/\/fonts\.[^>]*>.*\n/gm, '');
+
 console.log('\nStylesheets:');
 html = inlineStylesheets(html);
 
@@ -190,6 +195,12 @@ html = inlineScripts(html);
 console.log('\nInline Babel blocks:');
 html = compileInlineBabel(html);
 
+if (desktop && /<(?:script|link|img|iframe)\b[^>]*\b(?:src|href)\s*=\s*["'](?:https?:)?\/\//i.test(
+      html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, m => m.slice(0, m.indexOf('>') + 1)))) {
+  throw new Error('The desktop page must not load anything from the network');
+}
+
+fs.mkdirSync(path.dirname(path.resolve(outputPath)), { recursive: true });
 fs.writeFileSync(outputPath, html);
 const kb = (fs.statSync(outputPath).size / 1024).toFixed(0);
 console.log(`\n✔ wrote ${outputPath} (${kb} KB)`);

@@ -164,3 +164,63 @@ test('a backend that reports failure makes the save fail', async () => {
   await Storage.open();
   await assert.rejects(Storage.save(text), /quota/);
 });
+
+// Fake of the Rust side: same commands, revisions and error shape.
+function fakeTauri(files = {}) {
+  const calls = [], rev = doc => (doc in files ? `rev:${files[doc]}` : '');
+  const conflict = doc => { throw { code: 'conflict', message: `${doc} changed` }; };
+  const commands = {
+    current_folder: () => '/data',
+    choose_folder: () => null,
+    load: ({ doc }) => ({ exists: doc in files, content: files[doc] ?? '', rev: rev(doc) }),
+    changed: a => a.rev !== rev('backlog'),
+    save: ({ content, expected }) => {
+      if (expected !== rev('backlog')) conflict('backlog');
+      files.backlog = content;
+      return { rev: rev('backlog'), backup_error: files.backupError ?? null };
+    },
+    move_items: a => {
+      if (a.expectedBacklog !== rev('backlog')) conflict('backlog');
+      if (a.expectedArchive !== rev('archive')) conflict('archive');
+      Object.assign(files, { backlog: a.backlog, archive: a.archive });
+      return { backlog: { rev: rev('backlog'), backup_error: null }, archive_rev: rev('archive') };
+    },
+  };
+  return { files, calls, core: { invoke: async (name, args) => { calls.push(name); return commands[name](args); } } };
+}
+
+test('J7: inside the desktop app its backend wins, whatever else seems available', async () => {
+  const { Storage, TauriBackend } = loadApp({
+    __TAURI__: fakeTauri(), location: { protocol: 'http:' }, indexedDB: {},
+    fetch: async () => ({ ok: true }), showDirectoryPicker: () => {},
+  });
+  assert.equal(await Storage.detect(), 'desktop');
+  assert.equal(Storage.backend, TauriBackend);
+  assert.notEqual(await loadApp().Storage.detect(), 'desktop');
+});
+
+test('J7: the desktop backend loads, saves, moves and reports conflicts', async () => {
+  const tauri = fakeTauri();
+  const { Storage, Parser } = loadApp({ __TAURI__: tauri });
+  const md = (...t) => Parser.serialize({ entries: t.map(x => item(x)), history: [] });
+  await Storage.detect();
+  await Storage.open(); // no file yet
+  await Storage.save(await md('A', 'B'));
+  await Storage.openArchive();
+  await Storage.saveArchive(await md('A'), await md('B'));
+  await Storage.restoreFromArchive(await md('A', 'B'), await md());
+
+  tauri.calls.length = 0;
+  assert.equal(await Storage.poll(), null);
+  assert.deepEqual(tauri.calls, ['changed'], 'an unchanged file is not transferred');
+
+  const external = tauri.files.backlog = await md('External');
+  await assert.rejects(Storage.save(await md('Mine')), { code: 'conflict' });
+  assert.equal(tauri.files.backlog, external);
+  await Storage.save(await md('Mine'), { force: true });
+
+  tauri.files.backupError = 'disk full';
+  assert.match((await Storage.save(await md('X'))).warning, /disk full/);
+  await assert.rejects(Storage.connect(), /No folder/);
+  await Storage.save(await md('Still connected'));
+});

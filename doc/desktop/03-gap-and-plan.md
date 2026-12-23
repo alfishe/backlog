@@ -27,6 +27,7 @@ the browser version improves as well.
 
 | ID | Today | Change | Fixes | Tests |
 |----|-------|--------|-------|-------|
+| G38 | Enter in the item dialog pressed the close button and lost the text | Give the button a type | | J9 |
 | G1 | No tests | `node --test` for the parser and storage; CI on 3 systems | | J1 |
 | G2 | CRLF files look empty | Accept CRLF when parsing | R2 | J2 |
 | G3 | The poller trusts the marker | Compare the actual content | R1 | J3 |
@@ -39,21 +40,28 @@ the browser version improves as well.
 | G37 | "Select all" archives a child twice; a failed archive write damages the data in memory | Plan the move on a copy; a parent takes its children along | | J6 |
 | G9 | React comes from a CDN at build time | Take it from `node_modules`; fail on any missing file | | B1 |
 
-### Phase 1: spike
+### Phase 1: spike (done)
 
-A throwaway app that loads the real page on macOS, Windows and Linux. It answers
-these questions before more code is written:
+A throwaway app loaded the real page on macOS 15.7, Ubuntu 26.04 (virtual display) and
+Windows 10. On Windows the window was hidden, to not disturb the person working there.
 
-- Do `crypto.subtle`, the clipboard and drag and drop work in all three web views?
-- Do `prompt()` and `alert()` really fail on macOS (T3)?
-- Does our own Quit menu item let us hold Cmd+Q? What happens on Dock quit (T6)?
-- Does the page run under the planned security policy without violations?
-- How fast is rendering in WebKit? Adjust the budgets if needed.
+| Question | macOS | Linux | Windows |
+|----------|-------|-------|---------|
+| `crypto.subtle` works | Yes | Yes | Yes |
+| Clipboard, text and HTML | Yes, after a user action | Yes, after a user action | Not tested |
+| `prompt()` and `alert()` | Return at once, nothing is shown | `prompt()` waits for an answer; `alert()` not tested | Not tested |
+| Drag and drop between rows | Not tested | Works | Not tested |
+| Closing can be held for a save | Yes | Yes | Yes |
+| Our Quit menu item can be held | Yes | No menu | No menu |
+| Quit from the Dock can be held | No, the app only gets `Exit` | | |
+| Page runs under the security policy | Yes | Yes | Yes |
+| Inline script from item text is blocked | Yes | Yes | Yes |
 
-**Exit condition:** every answer is written into the design. If one contradicts the
-design, the design changes first.
+The design holds. Rendering is slower than expected; see the
+[measurements](01-current-state.md#in-the-real-web-views). What was not tested is
+covered by E4, E6 and the manual checklist.
 
-### Phase 2: store and backend
+### Phase 2: store and backend (done)
 
 | ID | Today | Change | Fixes | Tests |
 |----|-------|--------|-------|-------|
@@ -62,6 +70,8 @@ design, the design changes first.
 | G12 | Two-file archive writes are unsafe | `move_items` with a safe order | R7 | S5 |
 | G13 | No Tauri backend | `TauriBackend`, checked **before** `ApiBackend` | T1, T2 | J7 |
 | G14 | No folder selection | System dialog; remember the folder; handle a missing one | T1 | S6, E1 |
+| G28 | Backups keep everything for 7 days | New retention rule, and only the end of each file is read when listing; moved here from phase 4 for the desktop app. `server.py` still has the old rule | | S4 |
+| G21 | Google Fonts | Leave them out of the desktop build; moved here from phase 3 | T7 | B1 |
 
 ### Phase 3: desktop behavior
 
@@ -72,7 +82,6 @@ design, the design changes first.
 | G18 | Browser downloads and links | `export_file` and `open_external` | T5 | E5 |
 | G19 | Drag and drop breaks on Windows | `dragDropEnabled: false` | T4 | E6 |
 | G20 | No security policy | CSP, navigation lock, minimal capabilities | | E7 |
-| G21 | Google Fonts | Leave them out of the desktop build | T7 | B1 |
 | G22 | Two copies could run | Second start focuses the first window | | E8 |
 
 ### Phase 4: large backlogs
@@ -84,7 +93,7 @@ design, the design changes first.
 | G25 | Copy only the changed path; remove both deep clones | P2, J8 |
 | G26 | Render only the rows on screen; keep keyboard use and drag and drop | P2, E6 |
 | G27 | Cached search text; typing has priority over results | P2, J8 |
-| G28 | Read only the end of backup files; new retention rule | S4, P3 |
+| G39 | Apply the new retention rule in `server.py` too | S4, P3 |
 | G29 | Cache serialized text per item, only if saving misses its budget | P3 |
 
 G24 comes first: it is a small change that removes the worst case.

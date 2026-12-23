@@ -238,7 +238,7 @@ function DialogHeader({ eyebrow, title, onClose, id }) {
         <h3 id={id} className="dlg-title">{title}</h3>
       </div>
       {onClose && (
-        <button className="dlg-close" onClick={onClose} aria-label="Close">
+        <button type="button" className="dlg-close" onClick={onClose} aria-label="Close">
           <svg width="14" height="14" viewBox="0 0 16 16"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"/></svg>
         </button>
       )}
