@@ -1,0 +1,151 @@
+# Desktop app: test plan
+
+Previous: [Gap and work plan](03-gap-and-plan.md).
+
+## 1. Approach
+
+Most tests run without a window, because those are fast and stable. A small number of
+end-to-end tests cover what only the real app can show.
+
+```mermaid
+flowchart TB
+    M["Manual checklist: before a release"]
+    E["End-to-end: real app on 3 systems"]
+    S["Store tests: Rust, real temporary files"]
+    J["JavaScript tests: parser, storage, tree logic"]
+    M --- E --- S --- J
+```
+
+| When | What runs |
+|------|-----------|
+| Every pull request | JavaScript, store, build and end-to-end tests on 3 systems; short random-operation test |
+| Every night | Sanitizers, Valgrind, long random-operation test, benchmarks |
+| Before a release | Everything above, long app run, package tests, manual checklist |
+
+Independent jobs run in parallel. A bug fix starts with a test that fails.
+
+## 2. JavaScript tests (`node --test`)
+
+| ID | Test |
+|----|------|
+| J1 | Save and load gives the same data: all statuses, nesting, bodies, commas, Unicode, random trees |
+| J2 | LF, CRLF and mixed line endings load the same items |
+| J3 | An edit that keeps the old marker is detected |
+| J4 | After a read error, `save` is never called, and archive actions stay disabled |
+| J5 | Archive and restore write in the safe order; a failure after the first write loses nothing |
+| J6 | The same file always gives the same IDs, also with duplicate titles; restore finds the original parent after a reload; a renamed parent gives a warning |
+| J7 | Inside Tauri, `TauriBackend` is chosen even if `/api/health` returns 200 |
+| J8 | New edit, filter and sort code gives the same result as the old code on random data |
+
+`TauriBackend` tests use a fake `invoke`. The real one is covered end to end.
+
+## 3. Store tests (`cargo test`)
+
+| ID | Test |
+|----|------|
+| S1 | Load: missing, empty, unreadable, not UTF-8, large file. Each gives the right result or error type |
+| S2 | A changed file gives `Conflict`, and the file on disk stays as it was |
+| S3 | A child process is killed at each write step. The file is always the full old or full new version |
+| S4 | Rotation with a fake clock; both name formats; the newest backup is never deleted; unknown files are left alone |
+| S5 | `move_items` stopped between writes leaves the item in at least one file |
+| S6 | Paths with spaces, Unicode and symlinks; read-only folder; removed folder; full disk (Linux); locked file (Windows) |
+
+S3 proves safety against an app crash. It does not simulate power loss.
+
+## 4. End-to-end tests
+
+WebdriverIO with `@wdio/tauri-service`, which supports all three systems. Its helper
+plugin is compiled only into test builds, and B3 checks that releases do not have it.
+
+| ID | Test |
+|----|------|
+| E1 | First start, choose a folder, add an item, restart: the item is there |
+| E2 | Edit and close at once: the edit is saved. If saving fails, the app stays open |
+| E3 | Change the file on disk during an edit: both choices work, and the other version is in `backups/` |
+| E4 | Insert a link; import a broken file and see the error |
+| E5 | Export writes the file; web links open outside the app; `javascript:` and `file:` links do not |
+| E6 | Reorder by drag and drop and by keyboard, including rows that start off screen |
+| E7 | Hostile text in an item runs no script, and the page cannot leave the app |
+| E8 | A second start focuses the first window |
+
+System dialogs cannot be driven reliably, so test builds take the folder from an
+environment variable. The real dialogs are in the manual checklist.
+
+## 5. Memory, threads and crashes
+
+Rust sanitizers need a nightly compiler, installed with `rustup`. They run on the
+`store` crate, which has no web view. A whole web view under a sanitizer mostly
+reports issues in system libraries that we cannot fix.
+
+| ID | Tool | Finds | Linux | macOS | Windows |
+|----|------|-------|:-----:|:-----:|:-------:|
+| M1 | AddressSanitizer | Invalid memory access | Yes | Yes | Yes, if the toolchain supports it |
+| M2 | ThreadSanitizer | Data races | Yes | Yes | No |
+| M3 | LeakSanitizer, Valgrind | Leaks | Yes | `leaks` instead | Memory tracking (M5) |
+| M4 | Random operations, no sanitizer | Logic errors, crashes | Yes | Yes | Yes |
+| M5 | Long run of the full app | Growth in memory, handles, DOM | Yes | Yes | Yes |
+
+**Random operations (M1 to M4).** Several threads load, save, archive, restore and
+list backups, while another thread edits the files from outside. A simple in-memory
+model tracks what must be on disk. Each failure prints its seed so it can be repeated.
+
+- Pull request: 10,000 operations.
+- Night: 1,000,000 operations, or 30 minutes per tool, whichever comes first.
+- ThreadSanitizer also needs the standard library rebuilt (`-Zbuild-std`), or it
+  reports false races.
+
+**Long run (M5).** The real app works through a script: add, edit, search, expand,
+drag, archive, reload, open and close dialogs. It uses 10,000 items for 2 hours per
+system, and 100,000 items for 30 minutes.
+
+```mermaid
+flowchart LR
+    W["Warm up: 10 minutes"] --> C["Repeat the same cycle"]
+    C --> G["Collect garbage where possible, then measure"]
+    G --> C
+    G --> R["Compare the first and last hour"]
+```
+
+Measured each minute: memory of **all** app processes including the web view, JS heap
+where available, DOM elements, open files or handles, and response time. The run fails if:
+
+- the app crashes, or logs a panic or an uncaught JavaScript error;
+- memory grows by more than 10% between the first and last hour after warm-up;
+- DOM elements, files or handles do not return to their starting level after a cycle;
+- the final files differ from the expected result.
+
+The 10% limit is a starting value. Adjust it after the first runs show normal noise.
+
+## 6. Performance tests
+
+| ID | Test |
+|----|------|
+| P1 | Generator with a fixed seed: 1,000, 10,000 and 100,000 items; nested, flat and long-text shapes |
+| P2 | Interface: first render, edit, search, scroll, number of rows in the DOM |
+| P3 | Files: load, save, change check, list of 1,000 backups |
+
+Shared CI machines are noisy, so there the tests fail only at twice the budget. The
+exact budgets are checked on the reference machines before a release. Growth from
+10,000 to 100,000 items is checked too, because it exposes quadratic code on any machine.
+
+## 7. Build and package tests
+
+| ID | Test |
+|----|------|
+| B1 | `webapp/index-style-v2.html` matches its source; the desktop page has no remote URLs; a missing dependency fails the build |
+| B2 | `generate_icons.py check` passes |
+| B3 | Each package installs, starts, saves an item, and uninstalls without touching the data folder |
+
+## 8. Manual checklist before a release
+
+On clean macOS (Intel and Apple Silicon), Windows 10 and 11, and Ubuntu 22.04 and
+26.04 systems:
+
+- [ ] First start, including the macOS and Windows security warnings
+- [ ] Folder dialog and export dialog
+- [ ] Quit from the Dock, log out, and shut down during an edit
+- [ ] Copy as HTML into a word processor
+- [ ] Light and dark theme, 100% and 200% scaling, small window
+- [ ] Data folder in Dropbox or a similar sync tool, edited on two computers
+- [ ] The same folder opened in the app, then the server, then Chrome
+- [ ] App icon in the Dock, taskbar, launcher and installer

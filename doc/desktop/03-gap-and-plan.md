@@ -1,0 +1,125 @@
+# Desktop app: gap and work plan
+
+Previous: [Target design](02-target-design.md). Next: [Test plan](04-test-plan.md).
+
+R and T numbers refer to the [current state](01-current-state.md). Test numbers refer
+to the [test plan](04-test-plan.md).
+
+## 1. Order of work
+
+```mermaid
+flowchart LR
+    P0["Phase 0<br/>Safety net and shared fixes"] --> P1["Phase 1<br/>Spike on 3 systems"]
+    P1 --> P2["Phase 2<br/>Store and backend"]
+    P2 --> P3["Phase 3<br/>Desktop behavior"]
+    P0 --> P4["Phase 4<br/>Large backlogs"]
+    P3 --> P5["Phase 5<br/>Stress and sanitizers"]
+    P4 --> P5
+    P5 --> P6["Phase 6<br/>Packages and release"]
+```
+
+Each phase ends with passing tests and can be merged separately. In phases 0 and 4,
+the browser version improves as well.
+
+## 2. Work items
+
+### Phase 0: safety net and shared fixes (done)
+
+| ID | Today | Change | Fixes | Tests |
+|----|-------|--------|-------|-------|
+| G1 | No tests | `node --test` for the parser and storage; CI on 3 systems | | J1 |
+| G2 | CRLF files look empty | Accept CRLF when parsing | R2 | J2 |
+| G3 | The poller trusts the marker | Compare the actual content | R1 | J3 |
+| G4 | Read errors look like an empty file | Only "not found" means empty; other errors are shown | R3 | J4 |
+| G5 | Saving works after a failed load | Block saving until a load succeeds | R4, R6 | J4 |
+| G6 | Direct mode writes the backlog first when archiving | Use the order from design section 6 | R7 | J5 |
+| G7 | Commas break the reason field | Escape commas when saving; old files still load | R9 | J1 |
+| G8 | IDs change on every load | Compute IDs from the title and parent; nothing new in the file | R8 | J6 |
+| G16 | A conflict shows only a notification | Conflict window with two choices; moved here from phase 3 because R1 is not fixed without it | R1 | J3, E3 |
+| G37 | "Select all" archives a child twice; a failed archive write damages the data in memory | Plan the move on a copy; a parent takes its children along | | J6 |
+| G9 | React comes from a CDN at build time | Take it from `node_modules`; fail on any missing file | | B1 |
+
+### Phase 1: spike
+
+A throwaway app that loads the real page on macOS, Windows and Linux. It answers
+these questions before more code is written:
+
+- Do `crypto.subtle`, the clipboard and drag and drop work in all three web views?
+- Do `prompt()` and `alert()` really fail on macOS (T3)?
+- Does our own Quit menu item let us hold Cmd+Q? What happens on Dock quit (T6)?
+- Does the page run under the planned security policy without violations?
+- How fast is rendering in WebKit? Adjust the budgets if needed.
+
+**Exit condition:** every answer is written into the design. If one contradicts the
+design, the design changes first.
+
+### Phase 2: store and backend
+
+| ID | Today | Change | Fixes | Tests |
+|----|-------|--------|-------|-------|
+| G10 | No Rust code | `store` crate: load, atomic save, `rev`, typed errors | R1, R3 | S1, S2, S3 |
+| G11 | Rotation exists only in Python | Backups and rotation in `store`; accept both existing name formats | | S4 |
+| G12 | Two-file archive writes are unsafe | `move_items` with a safe order | R7 | S5 |
+| G13 | No Tauri backend | `TauriBackend`, checked **before** `ApiBackend` | T1, T2 | J7 |
+| G14 | No folder selection | System dialog; remember the folder; handle a missing one | T1 | S6, E1 |
+
+### Phase 3: desktop behavior
+
+| ID | Today | Change | Fixes | Tests |
+|----|-------|--------|-------|-------|
+| G15 | Closing loses recent edits | Save before closing and on focus loss | R5, T6 | E2 |
+| G17 | `prompt()` and `alert()` | Dialogs inside the app | T3 | E4 |
+| G18 | Browser downloads and links | `export_file` and `open_external` | T5 | E5 |
+| G19 | Drag and drop breaks on Windows | `dragDropEnabled: false` | T4 | E6 |
+| G20 | No security policy | CSP, navigation lock, minimal capabilities | | E7 |
+| G21 | Google Fonts | Leave them out of the desktop build | T7 | B1 |
+| G22 | Two copies could run | Second start focuses the first window | | E8 |
+
+### Phase 4: large backlogs
+
+| ID | Change | Tests |
+|----|--------|-------|
+| G23 | Benchmark script and data generator; record the baseline | P1 |
+| G24 | O(n) check for "move up" and "move down" | P2 |
+| G25 | Copy only the changed path; remove both deep clones | P2, J8 |
+| G26 | Render only the rows on screen; keep keyboard use and drag and drop | P2, E6 |
+| G27 | Cached search text; typing has priority over results | P2, J8 |
+| G28 | Read only the end of backup files; new retention rule | S4, P3 |
+| G29 | Cache serialized text per item, only if saving misses its budget | P3 |
+
+G24 comes first: it is a small change that removes the worst case.
+
+### Phase 5: stress and sanitizers
+
+| ID | Change | Tests |
+|----|--------|-------|
+| G30 | Random-operation test for `store`, run under sanitizers and Valgrind | M1 to M4 |
+| G31 | Long run of the full app with memory tracking on every system | M5 |
+| G32 | Crash tests: stop the process at each write step | S3 |
+
+### Phase 6: packages and release
+
+| ID | Change | Tests |
+|----|--------|-------|
+| G33 | Icon set (`box`, `graphite`) is in `src-tauri/icons`; connect it in `tauri.conf.json` and the web page | B2 |
+| G34 | Release workflow with all packages and checksums | B3 |
+| G35 | Install and start test for each package | B3 |
+| G36 | Update README, `architecture.md`, `tdd.md` and `requirements.md` | Review |
+
+## 3. Risks
+
+| Risk | Likely effect | Response |
+|------|---------------|----------|
+| Web views behave differently | Bugs on one system only | Early spike; end-to-end tests on all three |
+| Virtual rows break drag and drop or keyboard use | Worse usability | Written tests first (E6); fixed row height |
+| A parent is renamed after its child was archived | Restore goes to the root | Warning, as today; no data is lost |
+| Unsigned packages scare users | Fewer installs | README steps; buy certificates later |
+| The server runs on the same folder | Competing writes | `rev` check on our side; backups on both |
+
+## 4. Definition of done
+
+- Every R and T item is fixed or listed as a known limitation.
+- All tests pass on macOS, Windows and Linux, including the release runs.
+- Budgets are met at 10,000 items. Any miss at 100,000 is documented.
+- Files saved by the app open in the server and in Chrome, and the reverse.
+- Each package was installed and started on a clean system.
