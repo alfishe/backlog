@@ -162,7 +162,7 @@ minutes 10 to 20 and 597 MB in minutes 40 to 48, and the JS heap kept returning 
 50 MB. A second run of 39 minutes stayed at 594 MB. A full 2-hour run with this change is still
 to be done.
 
-### Phase 6: packages and release
+### Phase 6: packages and release (done)
 
 | ID | Change | Tests |
 |----|--------|-------|
@@ -179,9 +179,10 @@ Built and tested by hand, each with install, start, add an item, uninstall:
 | `-setup.exe` | Windows 10 |
 | `.deb` and `.AppImage`, x64 | Clean Ubuntu 22.04, 24.04 and 26.04 (containers) |
 
-Not tested yet: the Intel half of the macOS app, the Linux arm64 packages, and the release
-workflow itself. The workflow tests the first two when it runs. The AppImage expects the
-graphics libraries (Mesa) that every desktop system has.
+The release workflow made v0.3.0. It installed and started every package first: the `.dmg` on
+Apple Silicon and Intel, the `-setup.exe` on Windows, the `.deb` and `.AppImage` on Ubuntu
+22.04 and 24.04 (x64) and 24.04 (arm64). The AppImage expects the graphics libraries (Mesa)
+that every desktop system has.
 
 ### Phase 7: agent interface (done)
 
