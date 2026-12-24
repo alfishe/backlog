@@ -43,7 +43,7 @@ function buildEmptyData() {
 }
 
 function App() {
-  const [data, setData]             = useStateMain(buildEmptyData);
+  const [data, renderData]          = useStateMain(buildEmptyData);
   const [storageMode, setStorageMode] = useStateMain('local'); // 'api' | 'direct' | 'local'
   const [isLoading, setIsLoading]   = useStateMain(true);
   const [view, setView]             = useStateMain('backlog');
@@ -56,18 +56,32 @@ function App() {
   const [itemDialog, setItemDialog] = useStateMain(null);
   const [confirm, setConfirm]       = useStateMain(null);
   const [needsConnect, setNeedsConnect] = useStateMain(false);
+  const [loadError, setLoadError]   = useStateMain(null); // message; saving is off while set
   const [archiveData, setArchiveData] = useStateMain({ entries: [], history: [] });
+  const [agentAccess, setAgentAccess] = useStateMain(null); // only in the desktop app
+  const [build, setBuild]           = useStateMain(null); // version, commit and time; desktop only
+  const [shown, setShown]           = useStateMain(null); // items an agent points at: { ids, at }
 
-  const TWEAK_DEFAULTS = { accent_hue: 35, density: 'comfortable', show_ids: false, paper_texture: true, status_style: 'color', sort_mode: 'priority', theme: 'system' };
+  const TWEAK_DEFAULTS = { accent_hue: 35, density: 'comfortable', show_ids: false, paper_texture: true, status_style: 'color', sort_mode: 'priority', theme: 'system', agent_mode: 'visible' };
   const [tweaks, setTweak] = useTweaks({ ...TWEAK_DEFAULTS, ...(loadLocalState()?.tweaks ?? {}) });
 
   // Refs for async callbacks that need latest state without stale closures.
   const latestData        = useRefMain(data);
   const latestExpandedMap = useRefMain(expandedMap);
   const isDirtyRef        = useRefMain(false);
-  const saveTimerRef      = useRefMain(null);
+  const saveTimerRef      = useRefMain(null); // set while a save is due
+  const saveRequestRef    = useRefMain({});   // label and options of the last triggerSave
+  const editSeqRef        = useRefMain(0); // tells whether edits arrived during a save
+  const writingRef        = useRefMain(Promise.resolve());
+  const searchedAtRef     = useRefMain(0); // when the user last typed in the search field
+  const agentAppRef       = useRefMain(null);
 
-  useEffectMain(() => { latestData.current = data; },         [data]);
+  // The ref changes at once, not after rendering: closing the app can save right away.
+  const setData = (next) => {
+    latestData.current = typeof next === 'function' ? next(latestData.current) : next;
+    renderData(latestData.current);
+  };
+
   useEffectMain(() => { latestExpandedMap.current = expandedMap; }, [expandedMap]);
 
   useEffectMain(() => {
@@ -99,16 +113,15 @@ function App() {
       try {
         const mode = await Storage.detect();
         setStorageMode(mode);
+        await Storage.backend?.onClosing?.(handleClosing);
+        Storage.backend?.buildInfo?.().then(setBuild, e => console.error(e));
+        // The app works without agents, too.
+        Storage.backend?.onAgentCall?.(createAgent(() => agentAppRef.current))
+          .then(setAgentAccess, e => console.error(e));
 
         if (mode === 'local') { setIsLoading(false); return; }
 
-        if (mode === 'browser') {
-          if (cancelled) return;
-          await applyStorageData(mode, () => cancelled);
-          return;
-        }
-
-        if (mode === 'direct') {
+        if (mode === 'direct' || mode === 'desktop') {
           // Try silent reconnect — works if permission is still active from a previous session.
           const ok = await Storage.tryAutoConnect();
           if (!ok) {
@@ -121,57 +134,20 @@ function App() {
         // API mode needs no init — server is already running.
 
         if (cancelled) return;
-        await applyStorageData(mode, () => cancelled);
+        await loadBacklog(() => cancelled);
       } catch (e) {
-        if (cancelled) return;
-        setStorageMode('local');
-        showToast('Storage init failed: ' + e.message, 'err');
+        if (!cancelled) setLoadError(e.message);
       } finally {
         if (!cancelled) setIsLoading(false);
       }
     }
 
-    async function applyStorageData(mode, isCancelled) {
-      const [raw, backups, sizeInfo] = await Promise.all([
-        Storage.load(),
-        Storage.listBackups(),
-        Storage.getHealthInfo(),
-      ]);
-      if (isCancelled?.()) return;
-
-      const parsed  = await Parser.parse(raw?.content || '');
-      const newData = await buildDataFromStorage(parsed, backups, mode || Storage.mode, sizeInfo);
-
-      if (isCancelled?.()) return;
-      setData(newData);
-
-      if (!loadLocalState()?.expandedMap) {
-        const em = {};
-        walkTree(newData.entries, it => { em[it.id] = !it.collapsed; });
-        setExpandedMap(em);
-      }
-
-      if (!parsed.checksumOk && parsed.meta) setShowWarning(true);
-
-      SyncPoller.lastChecksum = parsed.meta?.checksum || '';
-      SyncPoller.start({
-        isDirty: () => isDirtyRef.current,
-        onExternalChange: async (kind, freshParsed) => {
-          if (kind === 'warn') {
-            showToast('File changed externally — you have unsaved edits', 'warn');
-          } else if (kind === 'reload' && freshParsed) {
-            const [nb, ns] = await Promise.all([Storage.listBackups(), Storage.getHealthInfo()]);
-            setData(await buildDataFromStorage(freshParsed, nb, Storage.mode, ns));
-            showToast('Reloaded from disk');
-          }
-        },
-      });
-    }
-
-
     initStorage();
     return () => { cancelled = true; SyncPoller.stop(); };
   }, []);
+
+  // For the benchmark: when the page became usable.
+  React.useLayoutEffect(() => { if (!isLoading) performance.mark('app-ready'); }, [isLoading]);
 
   // Persist expanded/collapsed row state and tweaks locally. Data itself lives in backlog.md.
   useEffectMain(() => {
@@ -183,169 +159,244 @@ function App() {
     setTimeout(() => setToast(t => (t && Date.now() - t.t >= 2400) ? null : t), 2500);
   };
 
+  // ---- Load backlog.md and start watching it. Throws if it cannot be read. ----
+  // No save may run meanwhile: it would write the old data over the file just read.
+  const loadBacklog = (isCancelled) => oneAtATime(async () => {
+    const show = async (parsed) => {
+      const [backups, sizeInfo] = await Promise.all([Storage.listBackups(), Storage.getHealthInfo()]);
+      return buildDataFromStorage(parsed, backups, Storage.mode, sizeInfo);
+    };
+
+    SyncPoller.stop();
+    let parsed;
+    try { parsed = await Storage.open(); }
+    catch (e) { setLoadError(e.message); throw e; }
+    const newData = await show(parsed);
+    if (isCancelled?.()) return;
+
+    cancelSave(); // a pending save would hold the data being replaced
+    isDirtyRef.current = false;
+    setData(newData);
+    setLoadError(null);
+    setNeedsConnect(false);
+    setSaveState({ status: 'idle', lastSaved: newData.health.lastSave });
+    setShowWarning(!parsed.checksumOk && !!parsed.meta);
+
+    SyncPoller.start({
+      isDirty: () => isDirtyRef.current,
+      onChange: async (fresh) => {
+        const next = await show(fresh);
+        if (isDirtyRef.current) return false; // edited meanwhile: the save will report the conflict
+        setData(next);
+        showToast('Reloaded from disk');
+        return true;
+      },
+    });
+  });
+
+  const reload = async () => {
+    setIsLoading(true); // hides the old data: an edit made there now would be lost
+    try { await loadBacklog(); }
+    catch (e) { setLoadError(e.message); throw e; }
+    finally { setIsLoading(false); }
+  };
+  const handleRetryLoad = () => reload().catch(() => {}); // the page shows the error
+
+  // Throws if the folder cannot be opened, or if its backlog cannot be loaded.
+  const openFolder = async (open) => {
+    await Storage.connect(open);
+    setNeedsConnect(false);
+    setArchiveData({ entries: [], history: [] });
+    try { await reload(); }
+    catch (e) { throw Object.assign(e, { opened: true }); }
+    if (view === 'admin') loadArchive();
+  };
+
   // ---- Connect to backlog.md (user-triggered, called from the connect banner) ----
   const handleConnect = async () => {
-    try {
-      await Storage.connect();
-      const [raw, backups, sizeInfo] = await Promise.all([
-        Storage.load(),
-        Storage.listBackups(),
-        Storage.getHealthInfo(),
-      ]);
-      const parsed  = await Parser.parse(raw?.content || '');
-      const newData = await buildDataFromStorage(parsed, backups, Storage.mode, sizeInfo);
-      setData(newData);
-      if (!loadLocalState()?.expandedMap) {
-        const em = {};
-        walkTree(newData.entries, it => { em[it.id] = !it.collapsed; });
-        setExpandedMap(em);
-      }
-      if (!parsed.checksumOk && parsed.meta) setShowWarning(true);
-      SyncPoller.lastChecksum = parsed.meta?.checksum || '';
-      SyncPoller.start({
-        isDirty: () => isDirtyRef.current,
-        onExternalChange: async (kind, freshParsed) => {
-          if (kind === 'warn') {
-            showToast('File changed externally — you have unsaved edits', 'warn');
-          } else if (kind === 'reload' && freshParsed) {
-            const [nb, ns] = await Promise.all([Storage.listBackups(), Storage.getHealthInfo()]);
-            setData(await buildDataFromStorage(freshParsed, nb, Storage.mode, ns));
-            showToast('Reloaded from disk');
-          }
-        },
-      });
-      setNeedsConnect(false);
-    } catch (e) {
-      showToast('Connect failed: ' + e.message, 'err');
+    if (isDirtyRef.current && !loadError) {
+      showToast('Wait until your changes are saved', 'warn');
+      return;
     }
+    try { await openFolder(); }
+    catch (e) { if (!e.opened) showToast('Connect failed: ' + e.message, 'err'); }
   };
 
   // ---- Real async save ----
-  const triggerSave = (label) => {
+  const triggerSave = (label, options) => {
     isDirtyRef.current = true;
+    editSeqRef.current++;
+    saveRequestRef.current = { label, options };
     setSaveState(prev => ({ ...prev, status: 'saving' }));
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-
-    saveTimerRef.current = setTimeout(async () => {
-      const d  = latestData.current;
-      const em = latestExpandedMap.current;
-      try {
-        if (Storage.isConnected()) {
-          const content = await Parser.serialize({ entries: d.entries, history: d.history });
-          await Storage.save(content);
-          // Keep SyncPoller in sync with our own save to avoid false external-change triggers.
-          const cm = content.match(/checksum:\s*(sha256:[a-f0-9]+)/);
-          if (cm) SyncPoller.lastChecksum = cm[1];
-        }
-        saveLocalState(em, tweaks);
-        isDirtyRef.current = false;
-        const now = new Date().toISOString();
-        setSaveState({ status: 'saved', lastSaved: now });
-        setData(prev => ({
-          ...prev,
-          health: { ...prev.health, lastSave: now },
-          meta:   { ...prev.meta,   saved: now },
-        }));
-        if (label) showToast(label);
-      } catch (e) {
-        setSaveState(prev => ({ ...prev, status: 'error' }));
-        showToast('Save failed: ' + e.message, 'err');
-      }
-    }, 600);
+    cancelSave();
+    saveTimerRef.current = setTimeout(saveNow, 600);
   };
 
-  const mutate = (fn) => {
-    isDirtyRef.current = true;
-    setData(d => { const c = structuredClone(d); fn(c); return c; });
+  const cancelSave = () => {
+    clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = null;
   };
 
-  // ---- Helpers ----
-  function findParentList(items, id, parent = null) {
-    for (const it of items) {
-      if (it.id === id) return { list: items, parent };
-      if (it.children?.length) {
-        const r = findParentList(it.children, id, it);
-        if (r) return r;
+  // Loads, saves and archive moves run one at a time, so that none writes outdated data.
+  const oneAtATime = (fn) => {
+    const run = writingRef.current.then(fn);
+    writingRef.current = run.catch(() => {}); // the caller handles errors
+    return run;
+  };
+
+  // Save the unsaved edits, if any, without waiting for the timer.
+  // Resolves to the error if that fails; the user has been told about it.
+  const saveNow = () => oneAtATime(async () => {
+    cancelSave();
+    if (!isDirtyRef.current) return null;
+    const seq = editSeqRef.current;
+    const { label, options } = saveRequestRef.current;
+    const d = latestData.current;
+    let warning;
+    try {
+      if (Storage.mode !== 'local') {
+        const content = await Parser.serialize({ entries: d.entries, history: d.history });
+        ({ warning } = await Storage.save(content, options));
       }
+      if (seq !== editSeqRef.current) return null; // edited while saving: the next save is already due
+      isDirtyRef.current = false;
+      const now = new Date().toISOString();
+      setSaveState({ status: 'saved', lastSaved: now });
+      setData(prev => ({
+        ...prev,
+        health: { ...prev.health, lastSave: now },
+        meta:   { ...prev.meta,   saved: now },
+      }));
+      if (warning) showToast(warning, 'warn');
+      else if (label) showToast(label);
+      return null;
+    } catch (e) {
+      setSaveState(prev => ({ ...prev, status: 'error' }));
+      if (e.code === 'conflict') askConflict();
+      else showToast('Save failed: ' + e.message, 'err');
+      return e;
     }
-    return null;
-  }
+  });
+
+  // Resolves to the error, or to null if everything is saved.
+  const saveAll = async () => {
+    await writingRef.current;
+    let error = null;
+    while (isDirtyRef.current && !error) error = await saveNow();
+    return error;
+  };
+
+  // The desktop window is about to close. Resolves to true if nothing would be lost.
+  const handleClosing = async () => {
+    const error = await saveAll();
+    if (error && error.code !== 'conflict') {
+      setConfirm({
+        title:   'Your last changes are not saved',
+        message: error.message,
+        danger:  true,
+        confirmLabel: 'Close without saving',
+        onConfirm: () => Storage.backend.finishClose(true),
+      });
+    }
+    return !error;
+  };
+
+  // Leaving the window is a good moment to save: some ways of quitting cannot be held.
+  useEffectMain(() => {
+    const save = () => { if (saveTimerRef.current) saveNow(); };
+    const onHide = () => { if (document.visibilityState === 'hidden') save(); };
+    const onUnload = (e) => {
+      if (!isDirtyRef.current || Storage.mode === 'desktop') return; // held by handleClosing there
+      save();
+      e.preventDefault(); // the browser asks the user to stay
+    };
+    window.addEventListener('blur', save);
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      window.removeEventListener('blur', save);
+      document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('beforeunload', onUnload);
+    };
+  }, []);
+
+  // Links in item text never replace the app. In the editor a plain click only places
+  // the cursor, so there a link needs Ctrl or Cmd.
+  useEffectMain(() => {
+    const onClick = (e) => {
+      const link = e.target.closest?.('a[href]');
+      if (!link || e.button === 2) return;
+      e.preventDefault();
+      if (link.isContentEditable && !e.ctrlKey && !e.metaKey) return;
+      const url = externalUrl(link.getAttribute('href'));
+      if (!url) showToast('This link cannot be opened', 'warn');
+      else Storage.openExternal(url).catch(err => showToast('Link not opened: ' + err.message, 'err'));
+    };
+    document.addEventListener('click', onClick);
+    document.addEventListener('auxclick', onClick);
+    return () => {
+      document.removeEventListener('click', onClick);
+      document.removeEventListener('auxclick', onClick);
+    };
+  }, []);
+
+  // The file changed on disk while there are unsaved edits: the user picks a version.
+  // On screen at once: an agent's next call can already be the answer.
+  const askConflict = () => ReactDOM.flushSync(() => setConfirm({
+    conflict: true,
+    title:   'backlog.md changed on disk',
+    message: 'Another program changed the file, and you have unsaved edits here. Which version do you want to keep?',
+    detail:  <span className="muted">If you keep yours, the version on disk is saved to backups first.</span>,
+    alternative: { label: 'Load from disk', onClick: () => { setConfirm(null); handleRetryLoad(); } },
+    confirmLabel: 'Keep mine',
+    onConfirm: keepMine,
+  }));
+  const keepMine = () => { setConfirm(null); triggerSave('Saved', { force: true }); };
+
+  // Change the tree, add rows to the history (oldest first), and save.
+  // `change` gets the entries and returns the new ones; the same ones mean no change.
+  const edit = (change, log, label) => {
+    const d = latestData.current;
+    const entries = change(d.entries);
+    if (entries === d.entries) return;
+    const timestamp = new Date().toISOString();
+    const rows = log.map(row => ({ timestamp, ...row })).reverse();
+    setData({ ...d, entries, history: [...rows, ...d.history] });
+    triggerSave(label);
+  };
+  const findLatest = (id) => findItem(latestData.current.entries, id);
 
   const recentTags = useMemoMain(() => {
     const counts = {};
     walkTree(data.entries, it => (it.tags || []).forEach(t => counts[t] = (counts[t] || 0) + 1));
     return Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([t]) => t);
-  }, [data]);
+  }, [data.entries]);
 
   // ---- Mutations ----
   const onMutate = {
     setStatus: (id, status) => {
-      mutate(d => {
-        const it = findItem(d.entries, id);
-        if (!it || it.status === status) return;
-        d.history.unshift({ timestamp: new Date().toISOString(), itemId: id, action: 'status_changed', details: `${it.status} → ${status}` });
-        const wasDone = it.status === 'done';
-        it.status = status;
-        if (status !== 'blocked') it.reason = null;
-        if (status === 'done')                    it.progress = 100;
-        else if (wasDone && (it.progress ?? 0) >= 100) it.progress = 75;
-      });
-      triggerSave();
+      const it = findLatest(id);
+      if (!it || it.status === status) return;
+      const next = { ...it, status };
+      if (status !== 'blocked') next.reason = null;
+      if (status === 'done')                                       next.progress = 100;
+      else if (it.status === 'done' && (it.progress ?? 0) >= 100)  next.progress = 75;
+      edit(items => editItem(items, id, () => next),
+        [{ itemId: id, action: 'status_changed', details: `${it.status} → ${status}` }]);
     },
 
     setPriority: (id, priority) => {
-      mutate(d => {
-        const it = findItem(d.entries, id);
-        if (!it || it.priority === priority) return;
-        d.history.unshift({ timestamp: new Date().toISOString(), itemId: id, action: 'priority_changed', details: `${it.priority} → ${priority}` });
-        it.priority = priority;
-      });
-      triggerSave();
+      const it = findLatest(id);
+      if (!it || it.priority === priority) return;
+      edit(items => editItem(items, id, () => ({ ...it, priority })),
+        [{ itemId: id, action: 'priority_changed', details: `${it.priority} → ${priority}` }]);
     },
 
-    setProgress: (id, progress) => {
-      mutate(d => {
-        const it = findItem(d.entries, id);
-        if (!it) return;
-        const v = snapProgress(progress);
-        if ((it.progress ?? 0) === v) return;
-        const before = it.progress ?? 0;
-        it.progress = v;
-        d.history.unshift({ timestamp: new Date().toISOString(), itemId: id, action: 'progress_changed', details: `${before}% → ${v}%` });
-      });
-      triggerSave();
-    },
+    moveWithinPriority: (id, dir) => edit(items => moveItem(items, id, dir),
+      [{ itemId: id, action: 'item_reordered', details: `moved ${dir < 0 ? 'up' : 'down'}` }]),
 
-    moveWithinPriority: (id, dir) => {
-      mutate(d => {
-        const r = findParentList(d.entries, id);
-        if (!r) return;
-        const i  = r.list.findIndex(x => x.id === id);
-        if (i < 0) return;
-        const me = r.list[i];
-        let j = i + dir;
-        while (j >= 0 && j < r.list.length && r.list[j].priority !== me.priority) j += dir;
-        if (j < 0 || j >= r.list.length) return;
-        [r.list[i], r.list[j]] = [r.list[j], r.list[i]];
-        d.history.unshift({ timestamp: new Date().toISOString(), itemId: id, action: 'item_reordered', details: `moved ${dir < 0 ? 'up' : 'down'}` });
-      });
-      triggerSave();
-    },
-
-    reorder: (draggedId, targetId) => {
-      mutate(d => {
-        const src = findParentList(d.entries, draggedId);
-        const tgt = findParentList(d.entries, targetId);
-        if (!src || !tgt || src.list !== tgt.list) return;
-        const draggedIdx = src.list.findIndex(x => x.id === draggedId);
-        const dragged    = src.list[draggedIdx];
-        src.list.splice(draggedIdx, 1);
-        const newTargetIdx = tgt.list.findIndex(x => x.id === targetId);
-        tgt.list.splice(newTargetIdx, 0, dragged);
-        d.history.unshift({ timestamp: new Date().toISOString(), itemId: draggedId, action: 'item_reordered', details: `dropped before ${targetId}` });
-      });
-      triggerSave('Reordered');
-    },
+    reorder: (draggedId, targetId) => edit(items => moveBefore(items, draggedId, targetId),
+      [{ itemId: draggedId, action: 'item_reordered', details: `dropped before ${targetId}` }], 'Reordered'),
 
     addChild: (parentId) => setItemDialog({ mode: 'add-child', parentId, initial: null }),
     addRoot:  ()         => setItemDialog({ mode: 'add',       parentId: null, initial: null }),
@@ -367,18 +418,9 @@ function App() {
         confirmLabel: 'Delete',
         danger: true,
         onConfirm: () => {
-          mutate(d => {
-            function remove(list) {
-              const i = list.findIndex(x => x.id === id);
-              if (i >= 0) { list.splice(i, 1); return true; }
-              for (const x of list) if (x.children?.length && remove(x.children)) return true;
-              return false;
-            }
-            remove(d.entries);
-            d.history.unshift({ timestamp: new Date().toISOString(), itemId: id, action: 'item_deleted', details: `final: ${it.status}` });
-          });
+          edit(items => removeItem(items, id),
+            [{ itemId: id, action: 'item_deleted', details: `final: ${it.status}` }], 'Deleted');
           setConfirm(null);
-          triggerSave('Deleted');
         },
       });
     },
@@ -386,90 +428,77 @@ function App() {
 
   const submitItemDialog = (vals) => {
     if (itemDialog.mode === 'edit') {
-      mutate(d => {
-        const x = findItem(d.entries, itemDialog.itemId);
-        if (!x) return;
-        const before = { priority: x.priority, status: x.status };
-        Object.assign(x, vals);
-        if (before.status !== vals.status)
-          d.history.unshift({ timestamp: new Date().toISOString(), itemId: x.id, action: 'status_changed', details: `${before.status} → ${vals.status}` });
-        if (before.priority !== vals.priority)
-          d.history.unshift({ timestamp: new Date().toISOString(), itemId: x.id, action: 'priority_changed', details: `${before.priority} → ${vals.priority}` });
-      });
-      triggerSave('Saved');
+      const id = itemDialog.itemId;
+      const it = findLatest(id);
+      const log = [];
+      if (it && it.status !== vals.status)     log.push({ itemId: id, action: 'status_changed',   details: `${it.status} → ${vals.status}` });
+      if (it && it.priority !== vals.priority) log.push({ itemId: id, action: 'priority_changed', details: `${it.priority} → ${vals.priority}` });
+      edit(items => editItem(items, id, old => ({ ...old, ...vals })), log, 'Saved');
     } else {
-      const newId = 'n-' + Math.random().toString(36).slice(2, 8);
-      mutate(d => {
-        const node = { id: newId, level: 1, ...vals, children: [], collapsed: false };
-        if (itemDialog.mode === 'add-child' && itemDialog.parentId) {
-          const parent = findItem(d.entries, itemDialog.parentId);
-          if (parent) {
-            parent.children = parent.children || [];
-            node.level = (parent.level || 1) + 1;
-            parent.children.push(node);
-            setExpandedMap(m => ({ ...m, [parent.id]: true }));
-          }
-        } else {
-          d.entries.push(node);
-        }
-        d.history.unshift({ timestamp: new Date().toISOString(), itemId: newId, action: 'item_created', details: vals.title });
-      });
-      triggerSave('Added');
+      const parentId = itemDialog.mode === 'add-child' ? itemDialog.parentId : null;
+      const parent   = parentId && findLatest(parentId);
+      const siblings = parent ? parent.children || [] : latestData.current.entries;
+      const node = {
+        ...vals, id: newItemId(siblings, vals.title, parent?.id),
+        level: parent ? (parent.level || 1) + 1 : 1, children: [], collapsed: false,
+      };
+      // The parent can be gone if the file was reloaded meanwhile: then add to the top level.
+      edit(items => parent
+        ? editItem(items, parentId, old => ({ ...old, children: [...siblings, node] }))
+        : [...items, node],
+        [{ itemId: node.id, action: 'item_created', details: vals.title }], 'Added');
+      if (parent) setExpandedMap(m => ({ ...m, [parentId]: true }));
     }
     setItemDialog(null);
   };
 
   const setExpanded = (id, val) => setExpandedMap(m => ({ ...m, [id]: val }));
 
-  const tagsList = useMemoMain(() => allTags(data.entries),          [data]);
-  const counts   = useMemoMain(() => countByStatus(data.entries),    [data]);
+  const tagsList = useMemoMain(() => allTags(data.entries),          [data.entries]);
+  const counts   = useMemoMain(() => countByStatus(data.entries),    [data.entries]);
 
-  const filtered = useMemoMain(() => {
-    const f = { ...filters, text: filters.text?.trim() || '' };
-    const noFilters = !f.statuses?.length && !f.priorities?.length && !f.tags?.length && !f.dueRange && !f.text;
-    let tree = noFilters ? data.entries : filterTree(data.entries, f);
-    tree = structuredClone(tree);
-    if (tweaks.sort_mode === 'priority') {
-      function sortRecur(list) {
-        list.sort((a, b) => PRIORITIES.indexOf(a.priority) - PRIORITIES.indexOf(b.priority));
-        list.forEach(it => it.children?.length && sortRecur(it.children));
-      }
-      sortRecur(tree);
-    }
-    if (f.scope === 'top') tree = tree.map(it => ({ ...it, children: [] }));
-    return tree;
-  }, [data, filters, tweaks.sort_mode]);
+  // Typing stays quick in a large backlog: the list may follow a moment later.
+  const shownFilters = React.useDeferredValue(filters);
+  const query   = shownFilters.text?.trim() || '';
+  const topOnly = shownFilters.scope === 'top';
+  const matches = useMemoMain(() => matchItems(data.entries, shownFilters), [data.entries, shownFilters]);
+  const rows    = useMemoMain(() => flattenRows(data.entries, {
+    matches, topOnly, expandedMap, searching: !!query, byPriority: tweaks.sort_mode === 'priority',
+  }), [data.entries, matches, topOnly, expandedMap, query, tweaks.sort_mode]);
 
-  const filteredCount = useMemoMain(() => countAll(filtered),       [filtered]);
-  const totalCount    = useMemoMain(() => countAll(data.entries),    [data]);
+  const totalCount    = useMemoMain(() => countAll(data.entries), [data.entries]);
+  const filteredCount = topOnly ? rows.length : matches ? matches.size : totalCount;
   const archiveMatchCount = useMemoMain(() => {
-    if (!filters.text?.trim()) return 0;
-    const q = filters.text.trim().toLowerCase();
+    if (!query) return 0;
+    const q = query.toLowerCase();
     let count = 0;
-    walkTree(archiveData.entries, (item) => {
-      if (item.title.toLowerCase().includes(q) ||
-          item.body?.toLowerCase().includes(q) ||
-          item.tags?.some(t => t.toLowerCase().includes(q))) {
-        count++;
-      }
-    });
+    walkTree(archiveData.entries, (item) => { if (searchText(item).includes(q)) count++; });
     return count;
-  }, [filters.text, archiveData.entries]);
+  }, [query, archiveData.entries]);
 
   // ---- Keyboard shortcuts ----
   useEffectMain(() => {
     const onKey = (e) => {
-      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
-      if (e.key === '/' && !e.metaKey) { e.preventDefault(); document.querySelector('.search-input')?.focus(); }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable) return;
+      if (document.querySelector('[role=dialog]')) return;
+      if (e.key === '/') { e.preventDefault(); document.querySelector('.search-input')?.focus(); }
       if (e.key === 'g') setView('backlog');
       if (e.key === 'a') setView('admin');
-      if (e.key === 'n') onMutate.addRoot();
+      if (e.key === 'n') { e.preventDefault(); onMutate.addRoot(); } // or the new field gets the n
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
   // ---- Restore from backup ----
+  const restoreBackup = async (name) => {
+    cancelSave();
+    const result = await Storage.restoreBackup(name);
+    if (!result.ok) throw new Error(result.error || 'Restore failed');
+    await loadBacklog();
+  };
+
   const handleRestore = (b) => {
     setConfirm({
       title:    'Restore this backup?',
@@ -493,15 +522,8 @@ function App() {
       onConfirm: async () => {
         setConfirm(null);
         try {
-          if (Storage.isConnected()) {
-            const result = await Storage.restoreBackup(b.name);
-            if (!result.ok) throw new Error(result.error || 'Restore failed');
-            const [raw, backups, sizeInfo] = await Promise.all([Storage.load(), Storage.listBackups(), Storage.getHealthInfo()]);
-            const parsed  = await Parser.parse(raw?.content || '');
-            const newData = await buildDataFromStorage(parsed, backups, storageMode, sizeInfo);
-            setData(newData);
-            SyncPoller.lastChecksum = parsed.meta?.checksum || '';
-            isDirtyRef.current = false;
+          if (Storage.mode !== 'local') {
+            await restoreBackup(b.name);
           }
           showToast(`Restored from ${b.name.slice(0, 28)}…`);
         } catch (e) {
@@ -511,152 +533,196 @@ function App() {
     });
   };
 
+  const compactHistory = () => {
+    setData(d => ({ ...d, history: d.history.slice(0, 200) }));
+    triggerSave('History compacted');
+  };
+
   // ---- Import entries from parsed content ----
   const handleImport = ({ entries, history }) => {
-    mutate(d => {
-      d.entries = entries;
-      if (history?.length) d.history = [...history, ...d.history];
-      d.history.unshift({ timestamp: new Date().toISOString(), itemId: 'system', action: 'imported', details: `${entries.length} top-level entries` });
-    });
+    assignIds(entries); // a JSON export can hold IDs from another session
+    if (history?.length) setData(d => ({ ...d, history: [...history, ...d.history] }));
+    edit(() => entries, [{ itemId: 'system', action: 'imported', details: `${entries.length} top-level entries` }], 'Imported');
     setImportExportOpen(false);
-    triggerSave('Imported');
   };
 
   // ---- Archive functions ----
+  const readArchive = async () => {
+    const { entries, history } = await Storage.openArchive();
+    setArchiveData({ entries, history });
+    return entries;
+  };
+
   const loadArchive = async () => {
+    if (Storage.mode === 'local') return;
     try {
-      const raw = await Storage.loadArchive();
-      if (raw.exists && raw.content) {
-        const parsed = await Parser.parse(raw.content);
-        setArchiveData({ entries: parsed.entries || [], history: parsed.history || [] });
-      }
+      await readArchive();
     } catch (e) {
-      console.error('Failed to load archive:', e);
+      showToast('Archive not loaded: ' + e.message, 'err');
     }
   };
 
-  // Load archive when switching to admin view
+  // Saves add backups, and their list is only needed there.
+  const refreshBackups = async () => {
+    const backups = await Storage.listBackups();
+    setData(d => ({ ...d, backups, health: {
+      ...d.health, lastBackup: backups[0]?.timestamp || null, backupCount: backups.length,
+      backupDirSize: backups.reduce((sum, b) => sum + (b.size || 0), 0),
+    } }));
+  };
+
   useEffectMain(() => {
-    if (view === 'admin') loadArchive();
+    if (view !== 'admin') return;
+    loadArchive();
+    if (Storage.mode !== 'local') refreshBackups().catch(e => console.error(e));
   }, [view]);
 
-  const handleArchiveItems = async (itemIds) => {
-    const now = new Date().toISOString().slice(0, 10);
-    const toArchive = [];
-
-    // Build items to archive with restore-path metadata
-    for (const id of itemIds) {
-      const item = findItem(data.entries, id);
-      if (!item) continue;
-      const restorePath = getRestorePath(data.entries, id);
-      // Deep clone and add archive metadata
-      const cloned = JSON.parse(JSON.stringify(item));
-      cloned.archived = now;
-      cloned.restorePath = restorePath || null;
-      toArchive.push(cloned);
-    }
-
-    if (toArchive.length === 0) return;
-
-    // Remove from backlog
-    const { entries: newEntries } = removeItems([...data.entries], itemIds);
-
-    // Add to archive
-    const newArchiveEntries = [...archiveData.entries, ...toArchive];
-
-    // Add history entries
-    const newHistory = [...data.history];
-    for (const item of toArchive) {
-      newHistory.unshift({
-        timestamp: new Date().toISOString(),
-        itemId: item.id,
-        action: 'item_archived',
-        details: `moved to archive.md`
-      });
-    }
-
+  // Archive or restore. Both files are read again first, so that nothing is written
+  // over a file that could not be read or that changed on disk.
+  // Resolves to the plan, or to null if there was nothing to move. Throws after telling the user.
+  const moveItems = (makePlan, write, action, details) => oneAtATime(async () => {
+    cancelSave(); // this write includes any pending edits
+    const seq = editSeqRef.current;
     try {
-      // Serialize both files
-      const backlogContent = await Parser.serialize({ entries: newEntries, history: newHistory });
-      const archiveContent = await Parser.serialize({ entries: newArchiveEntries, history: archiveData.history });
-
-      // Save both atomically
-      const result = await Storage.saveArchive(backlogContent, archiveContent);
-      if (!result.ok) throw new Error('Archive failed');
-
-      // Update local state
-      setData(d => ({ ...d, entries: newEntries, history: newHistory }));
-      setArchiveData({ entries: newArchiveEntries, history: archiveData.history });
-      isDirtyRef.current = false;
-
-      showToast(`Archived ${toArchive.length} item${toArchive.length > 1 ? 's' : ''}`);
+      const archived = await Storage.openArchive();
+      const current  = latestData.current;
+      const plan     = makePlan(current.entries, archived.entries);
+      const items    = plan.moved || plan.restored;
+      if (items.length) {
+        const timestamp = new Date().toISOString();
+        const rows    = items.map(it => ({ timestamp, itemId: it.id, action, details }));
+        const history = [...rows.reverse(), ...current.history];
+        const backlog = await Parser.serialize({ entries: plan.entries, history });
+        const archive = await Parser.serialize({ entries: plan.archive, history: archived.history });
+        await write(backlog, archive);
+        // Read back what was written, so that IDs match the files.
+        const [b, a] = [await Parser.parse(backlog), await Parser.parse(archive)];
+        const edited = seq !== editSeqRef.current;
+        // Edits made meanwhile are not in that file: move the items in the edited tree, too.
+        setData(d => edited
+          ? { ...d, entries: makePlan(d.entries, archived.entries).entries,
+              history: [...d.history.slice(0, d.history.length - current.history.length), ...history] }
+          : { ...d, entries: b.entries, history });
+        setArchiveData({ entries: a.entries, history: a.history });
+        if (!edited) {
+          isDirtyRef.current = false;
+          setSaveState({ status: 'saved', lastSaved: timestamp });
+        }
+        return { ...plan, archive: a.entries };
+      }
     } catch (e) {
-      showToast('Archive failed: ' + e.message, 'err');
+      if (e.code === 'conflict' && isDirtyRef.current) askConflict();
+      else {
+        showToast('Archive action failed: ' + e.message, 'err');
+        if (isDirtyRef.current) triggerSave();
+      }
+      throw e;
     }
+    if (isDirtyRef.current) triggerSave();
+    return null;
+  });
+
+  const plural = (n) => `${n} item${n > 1 ? 's' : ''}`;
+
+  const archiveItems = async (ids) => {
+    const today = new Date().toISOString().slice(0, 10);
+    const plan = await moveItems(
+      (entries, archive) => planArchive(entries, archive, ids, today),
+      (b, a) => Storage.saveArchive(b, a), 'item_archived', 'moved to archive.md');
+    if (plan) showToast(`Archived ${plural(plan.moved.length)}`);
+    return plan;
   };
 
-  const handleRestoreItems = async (itemIds) => {
-    const toRestore = [];
-    const remainingArchive = [];
-
-    // Find items to restore
-    for (const item of archiveData.entries) {
-      if (itemIds.includes(item.id)) {
-        toRestore.push(item);
-      } else {
-        remainingArchive.push(item);
-      }
-    }
-
-    if (toRestore.length === 0) return;
-
-    // Restore to backlog
-    const newEntries = [...data.entries];
-    const warnings = [];
-    for (const item of toRestore) {
-      const restorePath = item.restorePath;
-      // Clear archive metadata
-      delete item.archived;
-      delete item.restorePath;
-      // Try to insert at original location
-      const inserted = insertAtPath(newEntries, item, restorePath);
-      if (!inserted) {
-        warnings.push(item.title);
-      }
-    }
-
-    // Add history entries
-    const newHistory = [...data.history];
-    for (const item of toRestore) {
-      newHistory.unshift({
-        timestamp: new Date().toISOString(),
-        itemId: item.id,
-        action: 'item_restored',
-        details: `restored from archive`
-      });
-    }
-
-    try {
-      // Serialize both files
-      const backlogContent = await Parser.serialize({ entries: newEntries, history: newHistory });
-      const archiveContent = await Parser.serialize({ entries: remainingArchive, history: archiveData.history });
-
-      // Save both atomically
-      const result = await Storage.restoreFromArchive(backlogContent, archiveContent);
-      if (!result.ok) throw new Error('Restore failed');
-
-      // Update local state
-      setData(d => ({ ...d, entries: newEntries, history: newHistory }));
-      setArchiveData({ entries: remainingArchive, history: archiveData.history });
-      isDirtyRef.current = false;
-
-      let msg = `Restored ${toRestore.length} item${toRestore.length > 1 ? 's' : ''}`;
-      if (warnings.length) msg += ` (${warnings.length} to root - parent not found)`;
-      showToast(msg);
-    } catch (e) {
-      showToast('Restore failed: ' + e.message, 'err');
-    }
+  const restoreItems = async (ids) => {
+    const plan = await moveItems(
+      (entries, archive) => planRestore(entries, archive, ids),
+      (b, a) => Storage.restoreFromArchive(b, a), 'item_restored', 'restored from archive');
+    if (!plan) return null;
+    const n = plan.orphans.length;
+    showToast(`Restored ${plural(plan.restored.length)}` + (n ? ` (${n} to root - parent not found)` : ''));
+    return plan;
   };
+
+  // The user has already been told about an error.
+  const handleArchiveItems = (ids) => archiveItems(ids).catch(() => null);
+  const handleRestoreItems = (ids) => restoreItems(ids).catch(() => null);
+
+  // ---- What agents can use, see agent.jsx ----
+  // Their next step looks at the screen, so these render at once.
+  const showItems = (ids, { always = false } = {}) => {
+    const entries = latestData.current.entries;
+    const open = {};
+    for (const id of ids) for (const parent of parentsOf(entries, id) || []) open[parent.id] = true;
+    const at = Date.now();
+    ReactDOM.flushSync(() => {
+      setView('backlog');
+      if (always) setFilters(f => isListed(entries, f, ids[0]) ? f : NO_FILTERS);
+      setExpandedMap(m => ({ ...m, ...open }));
+      setShown({ ids, at });
+    });
+    setTimeout(() => setShown(s => s?.at === at ? null : s), 2500);
+  };
+  const isListed = (entries, filters, id) => {
+    if (filters.scope === 'top') return entries.some(it => it.id === id);
+    const matches = matchItems(entries, filters);
+    return !matches || matches.has(findItem(entries, id));
+  };
+
+  // Both resolve to false if the user stops the agent.
+  const playDialog = async (dialog, patch) => {
+    const finished = await new Promise(done =>
+      ReactDOM.flushSync(() => setItemDialog({ ...dialog, play: { patch, done } })));
+    ReactDOM.flushSync(() => setItemDialog(null));
+    return finished;
+  };
+  const playQuestion = async (question) => {
+    const finished = await new Promise(done => {
+      ReactDOM.flushSync(() => setConfirm({
+        eyebrow: 'An agent is working',
+        ...question,
+        onCancel:  () => done(false),
+        onConfirm: () => done(true),
+      }));
+      pause(1500).then(() => done(true));
+    });
+    ReactDOM.flushSync(() => setConfirm(null));
+    return finished;
+  };
+
+  agentAppRef.current = {
+    data: () => latestData.current, dirty: () => isDirtyRef.current,
+    view, filters, rows, tweaks, saveState, build, settled: shownFilters === filters && !isLoading,
+    open: {
+      dialog:   itemDialog && { mode: itemDialog.mode, itemId: itemDialog.itemId || itemDialog.parentId },
+      question: !!confirm || importExportOpen,
+      conflict: !!confirm?.conflict,
+    },
+    notReady: () => isLoading ? 'the backlog is being loaded; try again in a second'
+      : needsConnect ? 'no backlog is open: the user can choose a folder in the app, or use app.set_folder'
+      : loadError ? `the backlog could not be loaded: ${loadError}. data.resolve {"keep":"disk"} tries again` : null,
+    hasData: !needsConnect && !loadError,
+    openFolder, keepMine, compactHistory, import: handleImport,
+    loadFromDisk: () => { setConfirm(null); return reload(); },
+    forceSave: () => triggerSave('Saved by an agent'),
+    typing: () => Date.now() - searchedAtRef.current < 3000,
+    edit, saveAll, show: showItems, playDialog, playQuestion,
+    renameExpanded: (ids) => setExpandedMap(m => {
+      const next = { ...m };
+      for (const [old, id] of Object.entries(ids)) if (old !== id && old in m) { next[id] = m[old]; delete next[old]; }
+      return next;
+    }),
+    loadArchive: readArchive, archive: archiveItems, restore: restoreItems,
+    listBackups: () => Storage.listBackups(), restoreBackup,
+    set: ({ page, settings, filters, expanded }) => ReactDOM.flushSync(() => {
+      if (page)    setView(page);
+      if (Object.keys(settings).length) setTweak(settings);
+      if (filters) setFilters(f => ({ ...f, ...filters }));
+      if (Object.keys(expanded).length) setExpandedMap(m => ({ ...m, ...expanded }));
+    }),
+  };
+  useEffectMain(() => {
+    if (agentAccess?.url) Storage.backend.agentEvent('backlog.changed', { items: totalCount }).catch(e => console.error(e));
+  }, [data.entries]);
 
   const saveLabel  = saveState.status === 'saving' ? 'Saving…'
                    : saveState.status === 'error'  ? 'Save failed'
@@ -682,7 +748,7 @@ function App() {
         saveState={saveState} saveLabel={saveLabel}
         storageMode={storageMode}
         searchValue={filters.text}
-        onSearch={(v) => setFilters({ ...filters, text: v })}
+        onSearch={(v) => { searchedAtRef.current = Date.now(); setFilters({ ...filters, text: v }); }}
         onForceSave={() => triggerSave('Saved manually')}
         onOpenImportExport={() => setImportExportOpen(true)}
         theme={tweaks.theme}
@@ -713,9 +779,22 @@ function App() {
       {needsConnect && (
         <div className="banner info">
           <Icon name="folder" size={14}/>
-          No <code className="mono">backlog.md</code> connected — grant one-time folder access, then reloads are silent.
+          {storageMode === 'desktop'
+            ? <span>Choose a folder for <code className="mono">backlog.md</code>. An existing file is opened, otherwise a new one is created.</span>
+            : <span>No <code className="mono">backlog.md</code> connected — grant one-time folder access, then reloads are silent.</span>}
           <button className="btn-primary" style={{marginLeft:'auto',flexShrink:0,fontSize:12,padding:'3px 10px'}}
             onClick={handleConnect}>Open folder…</button>
+        </div>
+      )}
+
+      {loadError && (
+        <div className="banner warn" role="alert">
+          <Icon name="warn" size={14}/>
+          <span><strong>Backlog not loaded, so saving is off.</strong> {loadError}</span>
+          <button className="banner-close" onClick={handleRetryLoad}>Retry</button>
+          {storageMode === 'desktop' && (
+            <button className="banner-close" style={{ marginLeft: 0 }} onClick={handleConnect}>Choose another folder…</button>
+          )}
         </div>
       )}
 
@@ -778,25 +857,24 @@ function App() {
             </div>
 
             <div className="content-scroll">
-              {filtered.length === 0 ? (
+              {rows.length === 0 ? (
                 <div className="empty-state">
                   <div className="empty-glyph">∅</div>
                   <div>{hasFilters ? 'No items match these filters.' : 'No items yet. Press n or click "+ New item" to start.'}</div>
                 </div>
               ) : (
                 <BacklogTree
-                  items={filtered}
-                  expandedMap={expandedMap}
+                  rows={rows}
                   setExpanded={setExpanded}
                   onMutate={onMutate}
-                  query={filters.text?.trim() || ''}
+                  query={query}
                   statusStyle={tweaks.status_style}
-                  manualOrder={tweaks.sort_mode === 'manual'}
+                  shown={shown}
                 />
               )}
-              {filters.text?.trim() && (
+              {query && (
                 <ArchiveSearchResults
-                  query={filters.text.trim()}
+                  query={query}
                   archiveEntries={archiveData.entries}
                   onRestore={handleRestoreItems}
                   onLoadArchive={loadArchive}
@@ -808,6 +886,8 @@ function App() {
         </div>
       ) : (
         <AdminPage
+          agents={<AgentCard access={agentAccess} setAccess={setAgentAccess} showToast={showToast}
+            mode={tweaks.agent_mode} setMode={m => setTweak('agent_mode', m)}/>}
           data={data}
           history={data.history}
           tweaks={tweaks}
@@ -815,15 +895,14 @@ function App() {
           onClose={() => setView('backlog')}
           onForceSave={() => triggerSave('Force-saved')}
           onForceBackup={() => triggerSave('Force-backed up')}
-          onCompact={() => {
-            mutate(d => {
-              if (d.history.length > 200) d.history = d.history.slice(0, 200);
-            });
-            triggerSave('History compacted');
-          }}
+          onCompact={compactHistory}
           onRestore={handleRestore}
-          onDownloadBackup={(name) => {
-            if (Storage.mode === 'api') {
+          onChangeFolder={storageMode === 'desktop' ? handleConnect : null}
+          onDownloadBackup={async (name) => {
+            if (Storage.mode === 'desktop') {
+              try { if (await Storage.backend.exportBackup(name)) showToast('Backup exported'); }
+              catch (e) { showToast('Export failed: ' + e.message, 'err'); }
+            } else if (Storage.mode === 'api') {
               const a = document.createElement('a');
               a.href     = `/api/backups/${encodeURIComponent(name)}`;
               a.download = name;
@@ -839,23 +918,29 @@ function App() {
         />
       )}
 
-      <ItemDialog
-        open={!!itemDialog}
-        mode={itemDialog?.mode}
-        initial={itemDialog?.initial}
+      {build && <StatusBar build={build}/>}
+
+      {itemDialog && <ItemDialog
+        key={(itemDialog.play ? 'play-' : '') + (itemDialog.itemId || itemDialog.parentId || itemDialog.mode)}
+        open
+        mode={itemDialog.mode}
+        initial={itemDialog.initial}
         recentTags={recentTags}
         onClose={() => setItemDialog(null)}
         onSubmit={submitItemDialog}
-      />
+        play={itemDialog.play}
+      />}
 
       <ConfirmDialog
         open={!!confirm}
+        eyebrow={confirm?.eyebrow}
         title={confirm?.title}
         message={confirm?.message}
         detail={confirm?.detail}
         confirmLabel={confirm?.confirmLabel}
         danger={confirm?.danger}
-        onCancel={() => setConfirm(null)}
+        alternative={confirm?.alternative}
+        onCancel={() => { confirm.onCancel?.(); setConfirm(null); }}
         onConfirm={confirm?.onConfirm}
       />
 
@@ -865,10 +950,11 @@ function App() {
         storageMode={storageMode}
         onClose={() => setImportExportOpen(false)}
         onImport={handleImport}
+        showToast={showToast}
       />
 
       {toast && (
-        <div className={`toast ${toast.kind}`}><Icon name="check" size={12}/> {toast.msg}</div>
+        <div className={`toast ${toast.kind}`}><Icon name={toast.kind === 'ok' ? 'check' : 'warn'} size={12}/> {toast.msg}</div>
       )}
 
       <TweaksPanel title="Tweaks">
@@ -968,13 +1054,25 @@ function ViewChips({ filters, setFilters }) {
   );
 }
 
+// ----- Status bar (desktop app) -----
+function StatusBar({ build }) {
+  const changed = build.commit.endsWith('+');
+  return (
+    <footer className="status-bar">
+      <span>Version {build.version}</span>
+      {build.commit && <span title={changed ? 'Built with changes that were not committed' : 'Commit'}>{build.commit}</span>}
+      <span>Built {new Date(build.built * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</span>
+    </footer>
+  );
+}
+
 // ----- Header -----
 const THEME_CYCLE = { system: 'light', light: 'dark', dark: 'system' };
 const THEME_META  = { system: { icon: 'monitor', label: 'System' }, light: { icon: 'sun', label: 'Light' }, dark: { icon: 'moon', label: 'Dark' } };
 
 function Header({ view, setView, saveState, saveLabel, storageMode, searchValue, onSearch, onOpenImportExport, theme, onSetTheme }) {
   const themeMeta = THEME_META[theme] || THEME_META.system;
-  const modeIcon = storageMode === 'api' ? '⚡' : storageMode === 'direct' ? '📁' : storageMode === 'browser' ? '🌐' : '💾';
+  const modeIcon = storageMode === 'desktop' ? '🖥️' : storageMode === 'api' ? '⚡' : storageMode === 'direct' ? '📁' : storageMode === 'browser' ? '🌐' : '💾';
   return (
     <header className="header">
       <div className="brand">
@@ -1019,7 +1117,7 @@ function Header({ view, setView, saveState, saveLabel, storageMode, searchValue,
 }
 
 // ----- Import / Export dialog -----
-function ImportExportDialog({ open, data, storageMode, onClose, onImport }) {
+function ImportExportDialog({ open, data, storageMode, onClose, onImport, showToast }) {
   const { useState: useStateD, useEffect: useEffectD, useRef: useRefD } = React;
   const [tab, setTab]         = useStateD('md');
   const [copied, setCopied]   = useStateD(false);
@@ -1030,16 +1128,16 @@ function ImportExportDialog({ open, data, storageMode, onClose, onImport }) {
   useEffectD(() => {
     if (!open || !data) return;
     let cancelled = false;
-    Parser.serialize({ entries: data.entries, history: data.history })
+    exportText(data, 'md')
       .then(md => { if (!cancelled) setMdContent(md); })
       .catch(() => {});
     return () => { cancelled = true; };
   }, [open, data]);
 
   const jsonContent = React.useMemo(() => {
-    if (!data) return '';
+    if (!open || !data) return '';
     return JSON.stringify({ entries: data.entries, history: data.history, meta: data.meta }, null, 2);
-  }, [data]);
+  }, [open, data]);
 
   const currentContent = tab === 'md' ? mdContent : jsonContent;
   const filename       = tab === 'md' ? 'backlog.md' : 'backlog_export.json';
@@ -1059,12 +1157,9 @@ function ImportExportDialog({ open, data, storageMode, onClose, onImport }) {
     setTimeout(() => setCopied(false), 1400);
   };
 
-  const downloadFile = () => {
-    const blob = new Blob([currentContent], { type: mimeType });
-    const url  = URL.createObjectURL(blob);
-    const a    = Object.assign(document.createElement('a'), { href: url, download: filename });
-    a.click();
-    URL.revokeObjectURL(url);
+  const downloadFile = async () => {
+    try { if (await Storage.exportFile(filename, currentContent, mimeType)) showToast(`Exported ${filename}`); }
+    catch (e) { showToast('Export failed: ' + e.message, 'err'); }
   };
 
   const handleFileInput = async (e) => {
@@ -1072,20 +1167,9 @@ function ImportExportDialog({ open, data, storageMode, onClose, onImport }) {
     if (!file) return;
     e.target.value = '';
     try {
-      const text = await file.text();
-      let entries, history;
-      if (file.name.endsWith('.json')) {
-        const obj = JSON.parse(text);
-        entries = obj.entries || [];
-        history = obj.history || [];
-      } else {
-        const parsed = await Parser.parse(text);
-        entries = parsed.entries;
-        history = parsed.history;
-      }
-      onImport({ entries, history });
+      onImport(await readImport(await file.text(), file.name.endsWith('.json') ? 'json' : 'md', file.name));
     } catch (err) {
-      alert('Import failed: ' + err.message);
+      showToast('Import failed: ' + err.message, 'err');
     }
   };
 
@@ -1111,7 +1195,8 @@ function ImportExportDialog({ open, data, storageMode, onClose, onImport }) {
               : <><Icon name="copy"  size={13}/> <span>Copy</span></>}
           </button>
         </div>
-        <pre className="export-pre">{currentContent || '…generating…'}</pre>
+        <pre className="export-pre">{currentContent.slice(0, PREVIEW_LENGTH) || '…generating…'}{currentContent.length > PREVIEW_LENGTH
+          && '\n\n… the preview ends here. Copy and Download include everything.'}</pre>
       </div>
       <div className="dlg-foot">
         <div>
@@ -1149,13 +1234,7 @@ function ArchiveSearchResults({ query, archiveEntries, onRestore, onLoadArchive,
   const matches = [];
   if (query) {
     const q = query.toLowerCase();
-    walkTree(archiveEntries, (item) => {
-      if (item.title.toLowerCase().includes(q) ||
-          item.body?.toLowerCase().includes(q) ||
-          item.tags?.some(t => t.toLowerCase().includes(q))) {
-        matches.push(item);
-      }
-    });
+    walkTree(archiveEntries, (item) => { if (searchText(item).includes(q)) matches.push(item); });
   }
 
   if (loading) {

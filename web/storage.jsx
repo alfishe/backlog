@@ -11,10 +11,17 @@
 //   <!-- SECTION: INTEGRITY -->
 //   <!-- saved: ... | checksum: sha256:... | entries: N | history: N -->
 
+// Metadata fields are separated by commas, so a comma inside a value is written as
+// an HTML entity. Markdown viewers still show it as a comma.
+const escapeMeta   = v => v.replace(/,/g, '&#44;');
+const unescapeMeta = v => v.replace(/&#44;/g, ',');
+
 // ---- Parser ----
 const Parser = {
   async parse(text) {
-    if (!text || !text.trim()) {
+    // Accept Windows and old Mac line endings, and a byte order mark.
+    text = (text || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+    if (!text.trim()) {
       return { entries: [], history: [], meta: null, checksumOk: false };
     }
 
@@ -45,8 +52,10 @@ const Parser = {
         };
         // Strip section-marker prefix + surrounding whitespace to get raw content,
         // matching server.py's compute_checksum() which uses raw (marker-free) payload.
-        const rawEnt  = entriesText.slice('<!-- SECTION: ENTRIES -->'.length).trim();
-        const rawHist = historyText.slice('<!-- SECTION: HISTORY -->'.length).trim();
+        // Only blank lines are framing: a trailing space can belong to an item body.
+        const unframe = t => t.replace(/^\n+|\n+$/g, '');
+        const rawEnt  = unframe(entriesText.slice('<!-- SECTION: ENTRIES -->'.length));
+        const rawHist = unframe(historyText.slice('<!-- SECTION: HISTORY -->'.length));
         const payload = rawEnt + '\n' + rawHist;
         const buf  = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payload));
         const hash = 'sha256:' + Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
@@ -66,9 +75,6 @@ const Parser = {
 
     // Parse entries (indented markdown list)
     const GLYPH_MAP = { ' ': 'open', 'x': 'done', '!': 'blocked', '>': 'postponed', '/': 'in-progress', '-': 'cancelled' };
-    let idSeq = Date.now();
-    const uid = () => 'i-' + (++idSeq).toString(36);
-
     const entries = [];
     const stack = [{ children: entries, depth: -1, level: 0, item: null }];
     const lines = entriesText.split('\n');
@@ -86,7 +92,7 @@ const Parser = {
         // Find the item whose depth is bodyIndent - 1 (body is indented under its item)
         for (let j = stack.length - 1; j >= 0; j--) {
           if (stack[j].item && stack[j].depth === bodyIndent - 1) {
-            if (!stack[j].item.body) stack[j].item.body = '';
+            if (stack[j].item.body === null) stack[j].item.body = '';
             else stack[j].item.body += '\n';
             stack[j].item.body += bodyLine;
             break;
@@ -110,7 +116,7 @@ const Parser = {
         title = metaM[1].trim();
         for (const p of metaM[2].split(',').map(s => s.trim())) {
           if      (p.startsWith('due:'))          due         = p.slice(4).trim();
-          else if (p.startsWith('reason:'))       reason      = p.slice(7).trim();
+          else if (p.startsWith('reason:'))       reason      = unescapeMeta(p.slice(7).trim());
           else if (p.startsWith('tags:'))         tags        = p.slice(5).trim().split(/\s+/).filter(Boolean);
           else if (p.startsWith('priority:'))     priority    = p.slice(9).trim().toUpperCase();
           else if (p.startsWith('progress:'))     progress    = parseInt(p.slice(9).trim(), 10) || 0;
@@ -127,7 +133,7 @@ const Parser = {
       const parentLevel = stack[stack.length - 1].level;
 
       const item = {
-        id: uid(),
+        id: null, // computed below, once the tree is complete
         level: parentLevel + 1,
         title, status, priority, due, reason, tags,
         progress: status === 'done' ? 100 : progress,
@@ -140,6 +146,7 @@ const Parser = {
       stack[stack.length - 1].children.push(item);
       stack.push({ children: item.children, depth, level: item.level, item });
     }
+    assignIds(entries);
 
     return { entries, history, meta, checksumOk };
   },
@@ -157,14 +164,13 @@ const Parser = {
     return `# Backlog\n\n<!-- SECTION: ENTRIES -->\n\n${entriesText}\n\n<!-- SECTION: HISTORY -->\n\n${historyText}\n\n<!-- SECTION: INTEGRITY -->\n\n${marker}\n`;
   },
 
-  _serializeEntries(items, depth = 0) {
+  _serializeEntries(items, depth = 0, lines = []) {
     const indent = '  '.repeat(depth);
     const GLYPH  = { open: ' ', 'in-progress': '/', blocked: '!', postponed: '>', done: 'x', cancelled: '-' };
-    const lines  = [];
     for (const it of items) {
       const meta = [];
       if (it.due)          meta.push(`due: ${it.due}`);
-      if (it.reason)       meta.push(`reason: ${it.reason}`);
+      if (it.reason)       meta.push(`reason: ${escapeMeta(it.reason)}`);
       if (it.tags?.length) meta.push(`tags: ${it.tags.join(' ')}`);
       if (it.priority && it.priority !== 'P1') meta.push(`priority: ${it.priority}`);
       if ((it.progress ?? 0) > 0) meta.push(`progress: ${it.progress}`);
@@ -181,10 +187,10 @@ const Parser = {
         }
       }
       if (it.children?.length) {
-        lines.push(...this._serializeEntries(it.children, depth + 1).split('\n'));
+        this._serializeEntries(it.children, depth + 1, lines);
       }
     }
-    return lines.join('\n');
+    return depth === 0 ? lines.join('\n') : null;
   },
 
   _serializeHistory(rows) {
@@ -246,6 +252,12 @@ const ApiBackend = {
     return r.ok ? r.json() : { ok: false };
   },
 
+  async readBackup(name) {
+    const r = await fetch(`/api/backups/${encodeURIComponent(name)}`);
+    if (!r.ok) throw new Error(`The server answered ${r.status}`);
+    return r.text();
+  },
+
   async getHealthInfo() {
     try {
       const r = await fetch('/api/health');
@@ -289,6 +301,13 @@ const ApiBackend = {
     return r.json();
   },
 };
+
+// Backup file name with a timestamp that is never used twice, even for quick saves.
+let lastBackupTime = 0;
+function backupName() {
+  lastBackupTime = Math.max(Date.now(), lastBackupTime + 1);
+  return `backlog_${new Date(lastBackupTime).toISOString().slice(0, 23).replace(/[:T.]/g, '-')}.md`;
+}
 
 // ---- Direct File Backend (File System Access API) ----
 const DirectBackend = {
@@ -352,8 +371,13 @@ const DirectBackend = {
   async _readFile(name) {
     try {
       const h = await this.dirHandle.getFileHandle(name);
-      return (await h.getFile()).text();
-    } catch { return null; }
+      return await (await h.getFile()).text();
+    } catch (e) {
+      // Only a missing file means "empty". Any other error must reach the user,
+      // or an unreadable backlog would look empty and be overwritten.
+      if (e.name === 'NotFoundError') return null;
+      throw e;
+    }
   },
 
   async _writeFile(name, content, dirHandle) {
@@ -373,9 +397,8 @@ const DirectBackend = {
     await this._writeFile('backlog.md', content);
     // Create backup
     try {
-      const ts  = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
       const dir = await this.dirHandle.getDirectoryHandle('backups', { create: true });
-      await this._writeFile(`backlog_${ts}.md`, content, dir);
+      await this._writeFile(backupName(), content, dir);
     } catch { /* backup failure is non-fatal */ }
     return { ok: true };
   },
@@ -387,24 +410,26 @@ const DirectBackend = {
       for await (const [name, h] of dir.entries()) {
         if (!name.startsWith('backlog_') || !name.endsWith('.md')) continue;
         const f = await h.getFile();
-        const text = await f.text();
+        const end = await f.slice(-512).text(); // the marker is at the end
         backups.push({
           name,
           size:      f.size,
           timestamp: new Date(f.lastModified).toISOString(),
-          valid:     text.includes('<!-- SECTION: INTEGRITY -->'),
+          valid:     end.includes('<!-- saved:'),
         });
       }
       return backups.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
     } catch { return []; }
   },
 
+  async readBackup(name) {
+    const dir = await this.dirHandle.getDirectoryHandle('backups');
+    return (await (await dir.getFileHandle(name)).getFile()).text();
+  },
+
   async restoreBackup(name) {
     try {
-      const dir  = await this.dirHandle.getDirectoryHandle('backups');
-      const h    = await dir.getFileHandle(name);
-      const text = await (await h.getFile()).text();
-      await this._writeFile('backlog.md', text);
+      await this._writeFile('backlog.md', await this.readBackup(name));
       return { ok: true };
     } catch (e) { return { ok: false, error: e.message }; }
   },
@@ -427,14 +452,15 @@ const DirectBackend = {
     return { content: content || '', checksum: '', exists: !!content };
   },
 
+  // Both moves write the destination first: a crash in between leaves a duplicate,
+  // never a lost item.
   async saveArchive(backlogContent, archiveContent) {
-    await this._writeFile('backlog.md', backlogContent);
     await this._writeFile('archive.md', archiveContent);
-    return { ok: true };
+    return this.save(backlogContent);
   },
 
   async restoreFromArchive(backlogContent, archiveContent) {
-    await this._writeFile('backlog.md', backlogContent);
+    await this.save(backlogContent);
     await this._writeFile('archive.md', archiveContent);
     return { ok: true };
   },
@@ -466,11 +492,11 @@ const BrowserStorageBackend = {
 
   async _get(key) {
     const db = await this._openDB();
-    return new Promise(resolve => {
+    return new Promise((resolve, reject) => {
       const tx = db.transaction(this._STORE, 'readonly');
       const get = tx.objectStore(this._STORE).get(key);
       get.onsuccess = () => resolve(get.result);
-      get.onerror = () => resolve(null);
+      get.onerror = () => reject(get.error);
     });
   },
 
@@ -485,12 +511,8 @@ const BrowserStorageBackend = {
   },
 
   async load() {
-    try {
-      const content = await this._get(this._CONTENT_KEY) || '';
-      return { content, checksum: '' };
-    } catch {
-      return { content: '', checksum: '' };
-    }
+    const content = await this._get(this._CONTENT_KEY) || '';
+    return { content, checksum: '' };
   },
 
   async save(content) {
@@ -533,9 +555,8 @@ const BrowserStorageBackend = {
   async _addBackup(content) {
     try {
       const backups = (await this._get(this._BACKUPS_KEY)) || [];
-      const ts = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
       backups.unshift({
-        name: `backlog_${ts}.md`,
+        name: backupName(),
         content,
         timestamp: new Date().toISOString(),
         size: new TextEncoder().encode(content).length,
@@ -562,12 +583,15 @@ const BrowserStorageBackend = {
     }
   },
 
+  async readBackup(name) {
+    const backup = ((await this._get(this._BACKUPS_KEY)) || []).find(b => b.name === name);
+    if (!backup) throw new Error('Backup not found');
+    return backup.content;
+  },
+
   async restoreBackup(name) {
     try {
-      const backups = (await this._get(this._BACKUPS_KEY)) || [];
-      const backup = backups.find(b => b.name === name);
-      if (!backup) return { ok: false, error: 'Backup not found' };
-      await this._set(this._CONTENT_KEY, backup.content);
+      await this._set(this._CONTENT_KEY, await this.readBackup(name));
       return { ok: true };
     } catch (e) {
       return { ok: false, error: e.message };
@@ -596,18 +620,14 @@ const BrowserStorageBackend = {
   },
 
   async loadArchive() {
-    try {
-      const content = await this._get('archive') || '';
-      return { content, checksum: '', exists: !!content };
-    } catch {
-      return { content: '', checksum: '', exists: false };
-    }
+    const content = await this._get('archive') || '';
+    return { content, checksum: '', exists: !!content };
   },
 
   async saveArchive(backlogContent, archiveContent) {
     try {
+      await this._set('archive', archiveContent); // destination first, as in DirectBackend
       await this._set(this._CONTENT_KEY, backlogContent);
-      await this._set('archive', archiveContent);
       return { ok: true };
     } catch (e) {
       return { ok: false, error: e.message };
@@ -625,12 +645,127 @@ const BrowserStorageBackend = {
   },
 };
 
+// ---- Desktop Backend (Tauri app) ----
+// Files are handled in Rust (src-tauri/store). `rev` identifies the exact file content
+// a write is based on; the write is refused if the file has changed since.
+const TauriBackend = {
+  _backlogRev: '',
+  _archiveRev: '',
+
+  async detect() {
+    return typeof window.__TAURI__?.core?.invoke === 'function';
+  },
+
+  async _call(command, args) {
+    try { return await window.__TAURI__.core.invoke(command, args); }
+    catch (e) { throw Object.assign(new Error(e?.message || String(e)), { code: e?.code }); }
+  },
+
+  async tryAutoConnect() {
+    return !!(await this._call('current_folder'));
+  },
+
+  async connect() {
+    if (!(await this._call('choose_folder'))) throw new Error('No folder was selected');
+  },
+
+  async load() {
+    const file = await this._call('load', { doc: 'backlog' });
+    this._backlogRev = file.rev;
+    return file;
+  },
+
+  async loadArchive() {
+    const file = await this._call('load', { doc: 'archive' });
+    this._archiveRev = file.rev;
+    return file;
+  },
+
+  changed() {
+    return this._call('changed', { rev: this._backlogRev });
+  },
+
+  _saved({ rev, backup_error }) {
+    this._backlogRev = rev;
+    return { ok: true, warning: backup_error && `Saved, but the backup failed: ${backup_error}` };
+  },
+
+  async save(content) {
+    return this._saved(await this._call('save', { content, expected: this._backlogRev }));
+  },
+
+  async _move(direction, backlog, archive) {
+    const moved = await this._call('move_items', {
+      direction, backlog, archive,
+      expectedBacklog: this._backlogRev, expectedArchive: this._archiveRev,
+    });
+    this._archiveRev = moved.archive_rev;
+    return this._saved(moved.backlog);
+  },
+  saveArchive(backlog, archive)        { return this._move('archive', backlog, archive); },
+  restoreFromArchive(backlog, archive) { return this._move('restore', backlog, archive); },
+
+  async listBackups() {
+    try { return await this._call('list_backups'); } catch { return []; }
+  },
+
+  readBackup(name) { return this._call('read_backup', { name }); },
+
+  async restoreBackup(name) {
+    return this._saved(await this._call('restore_backup', { name }));
+  },
+
+  async getHealthInfo() {
+    try { return await this._call('health'); } catch { return {}; }
+  },
+
+  // Both resolve to false if the user cancels the save dialog.
+  exportFile(name, content) { return this._call('export_file', { name, content }); },
+  exportBackup(name)        { return this._call('export_backup', { name }); },
+
+  openExternal(url)  { return this._call('open_external', { url }); },
+  buildInfo()        { return this._call('build_info'); },
+  finishClose(close) { return this._call('finish_close', { close }); },
+
+  // The window stays open until `save` answers. It resolves to true if it may close.
+  onClosing(save) {
+    return window.__TAURI__.event.listen('closing', async () => {
+      this.finishClose(await save().catch(() => false));
+    });
+  },
+
+  // `run(method, args, call)` carries out what an agent asks for. Resolves to how agents can connect.
+  async onAgentCall(run) {
+    await window.__TAURI__.event.listen('agent', async ({ payload: { id, method, args } }) => {
+      let result = null, error = null;
+      try { result = JSON.stringify(await run(method, JSON.parse(args), id)) ?? null; }
+      catch (e) { error = { code: e.code ?? null, message: e.message }; }
+      this._call('agent_answer', { id, result, error }).catch(e => console.error(e));
+    });
+    return this._call('agent_ready');
+  },
+  setAgentAccess(enabled) { return this._call('set_agent_access', { enabled }); },
+  pause(ms) { return this._call('pause', { ms }); },
+  // The file or folder that the agent named in this call.
+  agentReadFile(id)           { return this._call('agent_read_file', { id }); },
+  agentWriteFile(id, content) { return this._call('agent_write_file', { id, content }); },
+  agentOpenFolder(id)         { return this._call('agent_open_folder', { id }); },
+  // For agents that listen for events.
+  agentEvent(name, data)  { return this._call('agent_event', { name, data: JSON.stringify(data) }); },
+};
+
 // ---- Storage — detect backend and delegate ----
 const Storage = {
   backend: null,
-  mode: 'local', // 'api' | 'direct' | 'local'
+  mode: 'local', // 'desktop' | 'api' | 'direct' | 'browser' | 'local'
 
   async detect() {
+    // First: the app window also answers unknown URLs, which can look like a server.
+    if (await TauriBackend.detect()) {
+      this.backend = TauriBackend;
+      this.mode    = 'desktop';
+      return 'desktop';
+    }
     if (await ApiBackend.detect()) {
       this.backend = ApiBackend;
       this.mode    = 'api';
@@ -651,44 +786,189 @@ const Storage = {
   },
 
   // Try to reconnect silently (no user gesture). Returns true if connected.
-  // For API mode this is always true; for Direct it checks the stored handle.
+  // Only backends that need a folder can answer false.
   async tryAutoConnect() {
-    if (this.backend === DirectBackend) return DirectBackend.tryAutoConnect();
+    return this.backend.tryAutoConnect ? this.backend.tryAutoConnect() : true;
+  },
+
+  // Let the user pick a folder. Call it from a user-gesture handler (button click).
+  connect(open = () => this.backend.connect?.()) {
+    return this._exclusive(async () => {
+      await open();
+      this._seen = this._archiveSeen = null; // nothing from the new folder is loaded yet
+    });
+  },
+
+  // Text last known to be on disk. null means it was never read successfully,
+  // and then writing is refused.
+  _seen: null,
+  _archiveSeen: null,
+  // Whether `_seen` is also what the backend read last. Only then does its cheap
+  // `changed()` check answer the right question.
+  _seenIsLast: false,
+  _queue: Promise.resolve(),
+
+  // Run disk operations one at a time, so a poll never sees a half-finished save.
+  _exclusive(fn) {
+    const run = this._queue.then(fn);
+    this._queue = run.catch(() => {});
+    return run;
+  },
+
+  // Load and parse backlog.md. Throws if it cannot be read or understood.
+  open() {
+    return this._exclusive(async () => {
+      this._seen = null;
+      const content = (await this.backend.load())?.content || '';
+      const parsed  = await parseOrThrow(content, 'backlog.md');
+      this._seen = content;
+      this._seenIsLast = true;
+      return parsed;
+    });
+  },
+
+  openArchive() {
+    return this._exclusive(async () => {
+      this._archiveSeen = null;
+      const content = (await this.backend.loadArchive())?.content || '';
+      const parsed  = await parseOrThrow(content, 'archive.md');
+      this._archiveSeen = content;
+      return parsed;
+    });
+  },
+
+  // Throws a 'conflict' error if the file changed since it was last read.
+  // force keeps the caller's version, after backing up the one on disk.
+  save(content, { force = false } = {}) {
+    return this._exclusive(async () => {
+      const disk = await this._checkBacklog(force);
+      if (force && disk && !sameContent(disk, this._seen)) {
+        requireOk(await this.backend.save(disk)); // every save also writes a backup
+      }
+      const result = requireOk(await this.backend.save(content));
+      this._seen = content;
+      this._seenIsLast = true;
+      return result;
+    });
+  },
+
+  async _checkBacklog(force) {
+    if (this._seen === null) throw new Error('backlog.md was not loaded, so saving is off');
+    if (this._seenIsLast && this.backend.changed && !(await this.backend.changed())) return this._seen;
+    const disk = (await this.backend.load())?.content || '';
+    this._seenIsLast = sameContent(disk, this._seen);
+    if (!force && !sameContent(disk, this._seen)) throw conflictError('backlog.md');
+    return disk;
+  },
+
+  async _move(method, backlog, archive) {
+    await this._checkBacklog(false);
+    if (this._archiveSeen === null) throw new Error('archive.md was not loaded');
+    const disk = (await this.backend.loadArchive())?.content || '';
+    if (!sameContent(disk, this._archiveSeen)) throw conflictError('archive.md');
+    const result = requireOk(await this.backend[method](backlog, archive));
+    this._seen = backlog;
+    this._seenIsLast = true;
+    this._archiveSeen = archive;
+    return result;
+  },
+  saveArchive(backlog, archive)        { return this._exclusive(() => this._move('saveArchive', backlog, archive)); },
+  restoreFromArchive(backlog, archive) { return this._exclusive(() => this._move('restoreFromArchive', backlog, archive)); },
+
+  // Report an external change, or null. The caller applies it, then calls accept().
+  poll() {
+    return this._exclusive(async () => {
+      if (this._seen === null) return null;
+      if (this._seenIsLast && this.backend.changed && !(await this.backend.changed())) return null;
+      const content = (await this.backend.load())?.content || '';
+      this._seenIsLast = sameContent(content, this._seen);
+      if (!content || this._seenIsLast) return null;
+      const parsed = await parseOrThrow(content, 'backlog.md');
+      return { parsed, accept: () => { this._seen = content; this._seenIsLast = true; } };
+    });
+  },
+
+  async listBackups()       { return this.backend?.listBackups()     ?? []; },
+  async readBackup(name)    { return this.backend.readBackup(name); },
+  restoreBackup(name) {
+    this._seenIsLast = false;
+    return this._exclusive(() => this.backend.restoreBackup(name));
+  },
+  async getHealthInfo()     { return this.backend?.getHealthInfo?.() ?? {}; },
+
+  // Save text as a file of the user's choice. Resolves to false if they cancel.
+  async exportFile(name, content, type) {
+    if (this.backend?.exportFile) return this.backend.exportFile(name, content);
+    const url = URL.createObjectURL(new Blob([content], { type }));
+    Object.assign(document.createElement('a'), { href: url, download: name }).click();
+    URL.revokeObjectURL(url);
     return true;
   },
 
-  // Explicit connect — call from a user-gesture handler (button click).
-  async connect() {
-    if (this.backend === DirectBackend) await DirectBackend.connect();
+  async openExternal(url) {
+    if (this.backend?.openExternal) return this.backend.openExternal(url);
+    window.open(url, '_blank', 'noopener');
   },
-
-  // True only when a backend is detected AND fully initialised (dirHandle set for Direct).
-  isConnected() {
-    if (!this.backend) return false;
-    if (this.backend === DirectBackend) return !!DirectBackend.dirHandle;
-    return true;
-  },
-
-  async load()               { return this.backend?.load()                 ?? null; },
-  async save(content)        { return this.backend?.save(content)           ?? null; },
-  async listBackups()        { return this.backend?.listBackups()           ?? [];   },
-  async restoreBackup(name)  { return this.backend?.restoreBackup(name)     ?? { ok: false }; },
-  async getHealthInfo()      { return this.backend?.getHealthInfo?.()       ?? {};   },
-  async loadArchive()        { return this.backend?.loadArchive?.()         ?? { content: '', exists: false }; },
-  async saveArchive(backlog, archive) { return this.backend?.saveArchive?.(backlog, archive) ?? { ok: false }; },
-  async restoreFromArchive(backlog, archive) { return this.backend?.restoreFromArchive?.(backlog, archive) ?? { ok: false }; },
 };
+
+// Compare file text, ignoring line endings and the time in the integrity marker.
+function sameContent(a, b) {
+  const norm = t => t.replace(/\r\n?/g, '\n').replace(/<!-- saved:[^|]*\|/, '');
+  return norm(a) === norm(b);
+}
+
+function conflictError(name) {
+  return Object.assign(new Error(`${name} was changed by another program`), { code: 'conflict' });
+}
+
+function requireOk(result) {
+  if (!result || result.ok === false) throw new Error(result?.error || 'Write failed');
+  return result;
+}
+
+// Refuse text that clearly holds data we failed to read: showing it as an empty
+// list would let the next save erase it.
+async function parseOrThrow(content, name) {
+  const parsed = await Parser.parse(content);
+  if (parsed.entries.length === 0) {
+    const foreign = !content.includes('<!-- SECTION: ENTRIES -->') &&
+      content.split(/\r\n?|\n/).some(l => l.trim() && !/^\uFEFF?#/.test(l));
+    if (foreign || parsed.meta?.entryCount > 0) {
+      throw new Error(`${name} has content, but no items could be read from it`);
+    }
+  }
+  return parsed;
+}
+
+// ---- Export and import ----
+const PREVIEW_LENGTH = 100000; // characters
+
+async function exportText({ entries, history, meta }, format) {
+  return format === 'json' ? JSON.stringify({ entries, history, meta }, null, 2) : Parser.serialize({ entries, history });
+}
+
+async function readImport(text, format, name) {
+  let parsed = format === 'json' ? JSON.parse(text) : await Parser.parse(text);
+  // Importing replaces the whole backlog, so never do it with nothing.
+  if (!Array.isArray(parsed?.entries) || !parsed.entries.length) throw new Error(`no items found in ${name}`);
+  // JSON can lack fields or hold wrong ones: take only what a file would keep.
+  if (format === 'json') {
+    parsed = await Parser.parse(await Parser.serialize({ entries: parsed.entries, history: parsed.history || [] }));
+  }
+  return { entries: parsed.entries, history: parsed.history };
+}
 
 // ---- SyncPoller — detect external file changes (5s interval) ----
 const SyncPoller = {
-  _timer:           null,
-  lastChecksum:     '',
-  _onExternalChange: null,
-  _isDirty:          null,
+  _timer:   null,
+  _onChange: null,
+  _isDirty:  null,
 
-  start({ onExternalChange, isDirty }) {
-    this._onExternalChange = onExternalChange;
-    this._isDirty          = isDirty;
+  // onChange(parsed) returns true once the new data is in use.
+  start({ onChange, isDirty }) {
+    this.stop();
+    this._onChange = onChange;
+    this._isDirty  = isDirty;
     this._timer = setInterval(() => this._tick(), 5000);
   },
 
@@ -697,20 +977,12 @@ const SyncPoller = {
   },
 
   async _tick() {
-    if (Storage.mode === 'local' || !Storage.backend) return;
+    // With unsaved edits there is nothing to reload: the save itself finds the conflict.
+    if (this._isDirty()) return;
     try {
-      const raw    = await Storage.load();
-      if (!raw?.content) return;
-      const parsed = await Parser.parse(raw.content);
-      const cs     = parsed.meta?.checksum || '';
-      if (!cs || cs === this.lastChecksum) return;
-      this.lastChecksum = cs;
-      if (this._isDirty?.()) {
-        this._onExternalChange?.('warn', null);
-      } else {
-        this._onExternalChange?.('reload', parsed);
-      }
-    } catch { /* silent on poll errors */ }
+      const change = await Storage.poll();
+      if (change && await this._onChange(change.parsed)) change.accept();
+    } catch { /* unreadable for now, for example mid-sync: try again next time */ }
   },
 };
 
@@ -739,11 +1011,13 @@ async function buildDataFromStorage(parsed, backups, storageMode, sizeInfo = {})
   walkTree(entries, it => { statusMix[it.status] = (statusMix[it.status] || 0) + 1; });
 
   // Most active item by history event count
-  const actCounts = {};
-  walkTree(entries, it => { actCounts[it.id] = 0; });
-  for (const h of history) { if (h.itemId in actCounts) actCounts[h.itemId]++; }
-  const topId  = Object.entries(actCounts).sort((a, b) => b[1] - a[1])[0]?.[0];
-  const topItem = topId ? findItem(entries, topId) : null;
+  const actCounts = new Map();
+  for (const h of history) actCounts.set(h.itemId, (actCounts.get(h.itemId) || 0) + 1);
+  let topItem = null, topCount = 0;
+  walkTree(entries, it => {
+    const n = actCounts.get(it.id) || 0;
+    if (n > topCount) { topItem = it; topCount = n; }
+  });
   const mostActiveProject = topItem?.title || entries[0]?.title || '—';
 
   // Recent activity (last 7 days)
@@ -780,7 +1054,8 @@ async function buildDataFromStorage(parsed, backups, storageMode, sizeInfo = {})
   const historyOldest = history.length > 0 ? history[history.length - 1].timestamp : null;
   const backupDirSize = backups.reduce((s, b) => s + (b.size || 0), 0);
   const historySize   = new TextEncoder().encode(JSON.stringify(history)).length;
-  const modeLabel     = storageMode === 'api' ? 'API server'
+  const modeLabel     = storageMode === 'desktop' ? 'Desktop app'
+                      : storageMode === 'api' ? 'API server'
                       : storageMode === 'direct' ? 'Direct (File System API)'
                       : storageMode === 'browser' ? 'Browser storage (IndexedDB)'
                       : 'localStorage only';
@@ -818,10 +1093,10 @@ async function buildDataFromStorage(parsed, backups, storageMode, sizeInfo = {})
 
 Object.assign(window, {
   Parser,
+  TauriBackend,
   ApiBackend,
   DirectBackend,
   BrowserStorageBackend,
   Storage,
   SyncPoller,
-  buildDataFromStorage,
-});
+  buildDataFromStorage, exportText, readImport, PREVIEW_LENGTH });

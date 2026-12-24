@@ -461,7 +461,21 @@ function AppearanceCard({ tweaks, setTweak }) {
   );
 }
 
-function AdminPage({ data, onClose, history, tweaks, setTweak, onForceSave, onForceBackup, onCompact, onRestore, onDownloadBackup, archiveData, onArchiveItems, onRestoreItems, onViewItem }) {
+function BackupPreview({ name }) {
+  const [text, setText] = useState('Loading…');
+  React.useEffect(() => { Storage.readBackup(name).then(setText, e => setText('Could not be read: ' + e.message)); }, []);
+  return (
+    <div className="backup-preview">
+      <div className="preview-head">
+        <span className="mono">{name}</span>
+        <span className="card-sub">read-only preview</span>
+      </div>
+      <pre className="preview-body">{text.slice(0, PREVIEW_LENGTH)}{text.length > PREVIEW_LENGTH && '\n\n… the preview ends here.'}</pre>
+    </div>
+  );
+}
+
+function AdminPage({ agents, data, onClose, history, tweaks, setTweak, onForceSave, onForceBackup, onCompact, onRestore, onChangeFolder, onDownloadBackup, archiveData, onArchiveItems, onRestoreItems, onViewItem }) {
   const [previewBackup, setPreviewBackup] = useState(null);
 
   const counts = countByStatus(data.entries);
@@ -546,6 +560,15 @@ function AdminPage({ data, onClose, history, tweaks, setTweak, onForceSave, onFo
                 <span className="action-meta">{data.meta.historyCount.toLocaleString()} events · {fmtBytes(data.health.historySize)} · since {fmtShortDate(data.health.historyOldest)}</span>
               </span>
             </button>
+            {onChangeFolder && (
+              <button className="action-btn" onClick={onChangeFolder}>
+                <Icon name="folder" size={14}/>
+                <span className="action-text">
+                  <span className="action-label">Change folder…</span>
+                  <span className="action-meta">open a backlog from another folder</span>
+                </span>
+              </button>
+            )}
           </div>
         </section>
 
@@ -554,6 +577,7 @@ function AdminPage({ data, onClose, history, tweaks, setTweak, onForceSave, onFo
 
         {/* Appearance */}
         <AppearanceCard tweaks={tweaks} setTweak={setTweak}/>
+        {agents}
 
         {/* Status mix */}
         <section className="card">
@@ -579,7 +603,7 @@ function AdminPage({ data, onClose, history, tweaks, setTweak, onForceSave, onFo
         <section className="card span-3">
           <div className="card-head">
             <h3>Backup browser</h3>
-            <span className="card-sub">{data.backups.length} files · keeping ≥7 days, ≥30 days of dailies</span>
+            <span className="card-sub">{data.backups.length} files · all from the last hour, hourly for 7 days, then one per day</span>
           </div>
           <table className="backup-table">
             <thead>
@@ -620,34 +644,7 @@ function AdminPage({ data, onClose, history, tweaks, setTweak, onForceSave, onFo
             </tbody>
           </table>
 
-          {previewBackup && (
-            <div className="backup-preview">
-              <div className="preview-head">
-                <span className="mono">{previewBackup}</span>
-                <span className="card-sub">read-only preview</span>
-              </div>
-              <pre className="preview-body">{`# Backlog
-
-<!-- SECTION: ENTRIES -->
-
-## [P0] 🔥 Personal backlog app
-- [x] Markdown parser + integrity marker *(done: 2026-04-29)*
-  - [x] Tokenize three sections
-  - [x] SHA-256 over entries+history
-- [/] Tree renderer with parent-visibility filter *(due: 2026-05-04)*
-  - [ ] Expand / collapse animations
-  - [ ] Drag handle within priority group *(due: 2026-05-06)*
-- [!] File System Access API direct mode *(reason: Need to test on Edge — no machine yet)*
-…
-
-<!-- SECTION: HISTORY -->
-| Timestamp | Item ID | Action | Details |
-…
-
-<!-- SECTION: INTEGRITY -->
-<!-- saved: 2026-04-30T19:44:02Z | checksum: sha256:8a1c3e… | entries: 27 | history: 10 -->`}</pre>
-            </div>
-          )}
+          {previewBackup && <BackupPreview key={previewBackup} name={previewBackup}/>}
         </section>
 
         {/* Archive manager */}

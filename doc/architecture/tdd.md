@@ -11,10 +11,12 @@ personal-backlog/
 ├── server/
 │   └── server.py                 # Python REST API server (~420 LoC)
 │
+├── src-tauri/                    # Desktop app, see doc/desktop/
+│
 ├── web/                          # V2 source code (React 18 + JSX) + build tooling
 │   ├── index.html                # Dev entry point (React + Babel from CDN)
 │   ├── styles.css                # All CSS
-│   ├── storage.jsx               # Parser, ApiBackend, DirectBackend, Storage, SyncPoller
+│   ├── storage.jsx               # Parser, Storage and its backends, SyncPoller
 │   ├── helpers.jsx               # walkTree, findItem, useTweaks hook, event utilities
 │   ├── app.jsx                   # Root <App> component, state, save/load lifecycle
 │   ├── tree.jsx                  # <TreeItem> recursive component
@@ -229,6 +231,7 @@ Storage.detect() → 'api' | 'direct' | 'local'
 ```
 
 Detection order:
+0. Inside the desktop app → `TauriBackend`, see [the design](../desktop/02-target-design.md)
 1. Probe `GET /api/health` with 800ms timeout → `ApiBackend`
 2. Check `typeof window.showDirectoryPicker === 'function'` → `DirectBackend`
 3. Fall back to `'local'` (localStorage-only, no persistence)
@@ -425,9 +428,8 @@ Non-API paths serve static files from `web_dir` with MIME type detection. The ro
 
 ```python
 def rotate_backups():
-    # Keep all backups ≤ 7 days old
-    # After 7 days: keep only the newest backup per calendar day
-    # Never delete the single most recent backup
+    # Last hour: keep all; up to 7 days: the newest per hour; older: the newest per day, forever
+    # Never delete the only backup of a day
 ```
 
 ### 6.6 CORS & Security
@@ -460,8 +462,8 @@ The V2 source code is split across multiple JSX and CSS files for developer ergo
 Location: `web/bundle.js` (~234 LoC)
 
 **Prerequisites:**
-- Node.js 18+ (uses global `fetch` for CDN downloads)
-- `npm install` in `web/` directory (installs `@babel/core` + `@babel/preset-react`)
+- Node.js 22+
+- `npm ci` in `web/` (Babel, React and the Tauri CLI, all with locked versions)
 
 **Usage:**
 ```bash
@@ -483,8 +485,8 @@ node bundle.js index.html ../webapp/index-style-v2.html
 3. Process scripts:
    For each <script src="...">:
      a) Remote CDN with a swap rule:
-        - React dev → fetch React production min, inline as <script>
-        - ReactDOM dev → fetch ReactDOM production min, inline as <script>
+        - React dev → production build from node_modules, inline as <script>
+        - ReactDOM dev → production build from node_modules, inline as <script>
         - @babel/standalone → remove entirely (no longer needed)
      b) Local file with type="text/babel":
         - Read file content
@@ -517,8 +519,8 @@ node bundle.js index.html ../webapp/index-style-v2.html
 
 | Source CDN URL | Action |
 |---------------|--------|
-| `unpkg.com/react-dom@*` | Fetch `react-dom.production.min.js`, inline |
-| `unpkg.com/react@*` | Fetch `react.production.min.js`, inline |
+| `unpkg.com/react-dom@*` | Inline `react-dom.production.min.js` from `node_modules` |
+| `unpkg.com/react@*` | Inline `react.production.min.js` from `node_modules` |
 | `unpkg.com/@babel/standalone@*` | Remove tag entirely |
 
 Production builds are smaller than development builds. The Babel compiler is removed because all JSX has been pre-compiled.
@@ -617,7 +619,6 @@ To switch from direct file access to API server:
 
 ## 11. Known Limitations
 
-1. **File System Access API** is Chrome/Edge only. Firefox and Safari users must use the Python server.
+1. **File System Access API** is Chrome/Edge only. Firefox and Safari keep the data in the browser instead; for a file, use the server or the desktop app.
 2. **No concurrent access protection.** If two browser tabs or a browser + external editor write simultaneously, the last writer wins. The SyncPoller detects external changes but cannot prevent race conditions.
-3. **No dark mode** yet. CSS custom properties are used throughout, making it a one-line toggle when needed.
-5. **DirectBackend backup rotation** does not prune old backups — only the API server does rotation.
+3. **DirectBackend backup rotation** does not prune old backups — only the API server does rotation.

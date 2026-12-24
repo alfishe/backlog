@@ -106,12 +106,9 @@ function ItemPeek({ item, statusStyle, anchor }) {
   );
 }
 
-// Single tree row
-function ItemRow({ item, depth, expanded, hasChildren, statusStyle,
-  onToggle, onSetStatus, onAddChild, onDelete, onEdit, onSetPriority,
-  onMoveUp, onMoveDown, canMoveUp, canMoveDown,
-  onDragStart, onDragOver, onDrop,
-  dimmed, query, dropTarget }) {
+// Single tree row. `actions` never changes, so a row renders again only if its own data does.
+const ItemRow = React.memo(function ItemRow({ item, depth, expanded, hasChildren, statusStyle, actions,
+  canMoveUp, canMoveDown, dimmed, query, dropTarget, marked }) {
   const [statusOpen, setStatusOpen] = useState(false);
   const [priOpen, setPriOpen] = useState(false);
   const [peek, setPeek] = useState(null); // { x, y } once the mouse has rested for HOVER_PEEK_DELAY
@@ -146,11 +143,13 @@ function ItemRow({ item, depth, expanded, hasChildren, statusStyle,
 
   return (
     <div
-      className={`row level-${depth} ${dimmed ? "dimmed" : ""} ${isP0 ? "p0" : ""} ${dropTarget ? "drop-target" : ""}`}
+      className={`row level-${depth} ${dimmed ? "dimmed" : ""} ${isP0 ? "p0" : ""} ${dropTarget ? "drop-target" : ""} ${marked ? "marked" : ""}`}
+      data-id={item.id}
       draggable
-      onDragStart={(e) => onDragStart?.(e, item)}
-      onDragOver={(e) => onDragOver?.(e, item)}
-      onDrop={(e) => onDrop?.(e, item)}
+      onDragStart={(e) => actions.dragStart(e, item)}
+      onDragOver={(e) => actions.dragOver(e, item)}
+      onDrop={(e) => actions.drop(e, item)}
+      onDragEnd={actions.dragEnd}
       onMouseMove={onRowMouseMove}
       onMouseLeave={clearPeek}
       onMouseDown={clearPeek}
@@ -161,7 +160,7 @@ function ItemRow({ item, depth, expanded, hasChildren, statusStyle,
 
       <button
         className={`twisty ${hasChildren ? "" : "empty"}`}
-        onClick={hasChildren ? onToggle : undefined}
+        onClick={hasChildren ? () => actions.toggle(item.id, !expanded) : undefined}
         aria-label={expanded ? "Collapse" : "Expand"}
         tabIndex={hasChildren ? 0 : -1}
       >
@@ -180,7 +179,7 @@ function ItemRow({ item, depth, expanded, hasChildren, statusStyle,
         </button>
         {statusOpen && (
           <StatusPopover value={item.status} style={statusStyle}
-            onChange={onSetStatus} onClose={() => setStatusOpen(false)}/>
+            onChange={(s) => actions.setStatus(item.id, s)} onClose={() => setStatusOpen(false)}/>
         )}
       </span>
 
@@ -191,12 +190,12 @@ function ItemRow({ item, depth, expanded, hasChildren, statusStyle,
         </button>
         {priOpen && (
           <PriorityPicker value={item.priority}
-            onChange={(p) => onSetPriority(p)}
+            onChange={(p) => actions.setPriority(item.id, p)}
             onClose={() => setPriOpen(false)}/>
         )}
       </span>
 
-      <span className={`title ${isDone ? "done" : ""}`} onDoubleClick={onEdit}>
+      <span className={`title ${isDone ? "done" : ""}`} onDoubleClick={() => actions.edit(item.id)}>
         {renderTitle()}
       </span>
 
@@ -221,98 +220,165 @@ function ItemRow({ item, depth, expanded, hasChildren, statusStyle,
       <span className="row-spacer"/>
 
       <span className="row-actions">
-        <button className="icon-btn" onClick={onMoveUp} disabled={!canMoveUp} data-tip="Move up" aria-label="Move up">
+        <button className="icon-btn" onClick={() => actions.move(item.id, -1)} disabled={!canMoveUp} data-tip="Move up" aria-label="Move up">
           <svg width="14" height="14" viewBox="0 0 16 16"><polyline points="4,10 8,5 12,10" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg>
         </button>
-        <button className="icon-btn" onClick={onMoveDown} disabled={!canMoveDown} data-tip="Move down" aria-label="Move down">
+        <button className="icon-btn" onClick={() => actions.move(item.id, +1)} disabled={!canMoveDown} data-tip="Move down" aria-label="Move down">
           <svg width="14" height="14" viewBox="0 0 16 16"><polyline points="4,6 8,11 12,6" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg>
         </button>
         <span className="action-sep"/>
         {depth < 3 && (
-          <button className="icon-btn" onClick={onAddChild} data-tip="Add sub-item" aria-label="Add sub-item">
+          <button className="icon-btn" onClick={() => actions.addChild(item.id)} data-tip="Add sub-item" aria-label="Add sub-item">
             <Icon name="addChild" size={14}/>
           </button>
         )}
-        <button className="icon-btn" onClick={onEdit} data-tip="Edit item" aria-label="Edit item">
+        <button className="icon-btn" onClick={() => actions.edit(item.id)} data-tip="Edit item" aria-label="Edit item">
           <Icon name="edit" size={13}/>
         </button>
-        <button className="icon-btn danger" onClick={onDelete} data-tip="Delete" aria-label="Delete">
+        <button className="icon-btn danger" onClick={() => actions.remove(item.id)} data-tip="Delete" aria-label="Delete">
           <Icon name="trash" size={13}/>
         </button>
       </span>
     </div>
   );
-}
+});
 
-// Expanded-state map kept in parent so filtering doesn't lose it.
-function BacklogTree({ items, expandedMap, setExpanded, onMutate, query, statusStyle, manualOrder }) {
+// Rows rendered above and below the visible part, so that scrolling does not show gaps.
+const OVERSCAN = 12;
+
+// The visible rows of the tree. Only those on screen are in the DOM: the space of the
+// others is filled with empty blocks. This needs all rows to have the same height.
+// `shown` ({ ids, at }) marks these items and scrolls to the first.
+function BacklogTree({ rows, setExpanded, onMutate, query, statusStyle, shown: target }) {
+  const treeRef = useRef(null);
+  const [rowHeight, setRowHeight] = useState(39);
+  const [range, setRange]         = useState([0, 60]); // first row, and the one after the last
   const [draggedId, setDraggedId] = useState(null);
   const [dropTargetId, setDropTargetId] = useState(null);
+  const [focusedId, setFocusedId] = useState(null);
 
-  const onDragStart = (e, item) => {
-    setDraggedId(item.id);
-    e.dataTransfer.effectAllowed = "move";
-    try { e.dataTransfer.setData("text/plain", item.id); } catch (_) {}
+  const latest = useRef();
+  latest.current = { setExpanded, onMutate, draggedId, rowHeight };
+
+  const actions = useMemo(() => {
+    const mutate = (name) => (...args) => latest.current.onMutate[name](...args);
+    const endDrag = () => { setDraggedId(null); setDropTargetId(null); };
+    return {
+      toggle:      (id, open) => latest.current.setExpanded(id, open),
+      setStatus:   mutate('setStatus'),
+      setPriority: mutate('setPriority'),
+      move:        mutate('moveWithinPriority'),
+      addChild:    mutate('addChild'),
+      edit:        mutate('editItem'),
+      remove:      mutate('deleteItem'),
+      dragStart: (e, item) => {
+        setDraggedId(item.id);
+        e.dataTransfer.effectAllowed = "move";
+        try { e.dataTransfer.setData("text/plain", item.id); } catch (_) {}
+      },
+      dragOver: (e, item) => {
+        const { draggedId } = latest.current;
+        if (!draggedId || draggedId === item.id) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        setDropTargetId(item.id);
+      },
+      drop: (e, item) => {
+        e.preventDefault();
+        const { draggedId } = latest.current;
+        if (draggedId && draggedId !== item.id) latest.current.onMutate.reorder(draggedId, item.id);
+        endDrag();
+      },
+      dragEnd: endDrag,
+    };
+  }, []);
+
+  // Which rows are on screen now?
+  const updateRange = () => {
+    const tree = treeRef.current;
+    if (!tree) return;
+    const clip   = tree.closest('.content-scroll').getBoundingClientRect();
+    const top    = tree.getBoundingClientRect().top;
+    const height = latest.current.rowHeight;
+    const from = (Math.max(clip.top, 0) - top) / height;
+    const to   = (Math.min(clip.bottom, window.innerHeight) - top) / height;
+    // Steps of 4 rows, so that not every scroll event renders.
+    const first = Math.max(0, Math.floor((from - OVERSCAN) / 4) * 4);
+    const end   = Math.max(first, Math.ceil((to + OVERSCAN) / 4) * 4);
+    setRange(r => (r[0] === first && r[1] === end) ? r : [first, end]);
   };
-  const onDragOver = (e, item) => {
-    if (!draggedId || draggedId === item.id) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = "move";
-    setDropTargetId(item.id);
+
+  // The height depends on the density, the font and the zoom.
+  React.useLayoutEffect(() => {
+    const height = treeRef.current.querySelector('.row')?.getBoundingClientRect().height;
+    if (height && Math.abs(height - rowHeight) > 0.01) setRowHeight(height);
+  });
+  React.useLayoutEffect(updateRange, [rows, rowHeight]);
+  useEffect(() => {
+    document.addEventListener('scroll', updateRange, { capture: true, passive: true });
+    window.addEventListener('resize', updateRange);
+    const observer = new ResizeObserver(updateRange);
+    observer.observe(treeRef.current.closest('.content-scroll'));
+    return () => {
+      document.removeEventListener('scroll', updateRange, { capture: true });
+      window.removeEventListener('resize', updateRange);
+      observer.disconnect();
+    };
+  }, []);
+
+  // Scroll to the item to show. Its row can appear a moment later, when the filter has changed.
+  const doneRef = useRef(0);
+  React.useLayoutEffect(() => {
+    if (!target || doneRef.current === target.at || Date.now() - target.at > 1000) return;
+    const at = rows.findIndex(r => r.item.id === target.ids[0]);
+    if (at < 0) return;
+    doneRef.current = target.at;
+    const tree = treeRef.current;
+    const clip = tree.closest('.content-scroll').getBoundingClientRect();
+    const top  = tree.getBoundingClientRect().top + at * rowHeight;
+    if (top >= Math.max(clip.top, 0) && top + rowHeight <= Math.min(clip.bottom, window.innerHeight)) return;
+    // The row may not be in the DOM, so scroll to something in its place.
+    const place = document.createElement('div');
+    place.style.cssText = `position:absolute;top:${at * rowHeight}px;height:${rowHeight}px;width:1px`;
+    tree.append(place);
+    place.scrollIntoView({ block: 'center' });
+    place.remove();
+    updateRange();
+  }, [target, rows]);
+
+  // Rows that must stay even when scrolled away: the one with the focus and its
+  // neighbours, so that Tab continues from there, and the one being dragged, because
+  // removing it would end the drag.
+  const shown = new Set();
+  for (let i = range[0]; i < Math.min(range[1], rows.length); i++) shown.add(i);
+  const keep = (id, around) => {
+    const at = id === null ? -1 : rows.findIndex(r => r.item.id === id);
+    if (at >= 0) for (let i = at - around; i <= at + around; i++) if (rows[i]) shown.add(i);
   };
-  const onDrop = (e, item) => {
-    e.preventDefault();
-    if (draggedId && draggedId !== item.id) {
-      onMutate.reorder(draggedId, item.id);
-    }
-    setDraggedId(null); setDropTargetId(null);
+  keep(focusedId, 1);
+  keep(draggedId, 0);
+
+  const out = [];
+  let next = 0;
+  const gap = (until) => {
+    if (until > next) out.push(<div key={`gap-${out.length}`} style={{ height: (until - next) * rowHeight }}/>);
   };
-
-  function renderList(list, depth, parentList) {
-    return list.map((item, idx) => {
-      const expanded = expandedMap[item.id] ?? !item.collapsed;
-      const hasChildren = item.children?.length > 0;
-      const forceOpen = query && item._matches !== true && hasChildren;
-      const showKids = (expanded || forceOpen) && hasChildren;
-
-      // can-move logic: only swap with adjacent same-priority sibling
-      const samePri = parentList
-        .map((x, i) => ({ x, i }))
-        .filter(({ x }) => x.priority === item.priority);
-      const myIdx = samePri.findIndex(({ x }) => x.id === item.id);
-      const canMoveUp = myIdx > 0;
-      const canMoveDown = myIdx >= 0 && myIdx < samePri.length - 1;
-
-      return (
-        <React.Fragment key={item.id}>
-          <ItemRow
-            item={item} depth={depth}
-            expanded={expanded || forceOpen}
-            hasChildren={hasChildren}
-            statusStyle={statusStyle}
-            dimmed={query && item._matches === false}
-            dropTarget={dropTargetId === item.id && draggedId !== item.id}
-            query={query}
-            onToggle={() => setExpanded(item.id, !expanded)}
-            onSetStatus={(s) => onMutate.setStatus(item.id, s)}
-            onSetPriority={(p) => onMutate.setPriority(item.id, p)}
-            onAddChild={() => onMutate.addChild(item.id)}
-            onDelete={() => onMutate.deleteItem(item.id)}
-            onEdit={() => onMutate.editItem(item.id)}
-            onMoveUp={() => onMutate.moveWithinPriority(item.id, -1)}
-            onMoveDown={() => onMutate.moveWithinPriority(item.id, +1)}
-            canMoveUp={canMoveUp}
-            canMoveDown={canMoveDown}
-            onDragStart={onDragStart}
-            onDragOver={onDragOver}
-            onDrop={onDrop}
-          />
-          {showKids && renderList(item.children, depth + 1, item.children)}
-        </React.Fragment>
-      );
-    });
+  for (const i of [...shown].sort((a, b) => a - b)) {
+    const { item, ...row } = rows[i];
+    gap(i);
+    next = i + 1;
+    out.push(<ItemRow key={item.id} item={item} {...row} statusStyle={statusStyle} query={query} actions={actions}
+      marked={!!target?.ids.includes(item.id)} dropTarget={dropTargetId === item.id && draggedId !== item.id}/>);
   }
-  return <div className="tree">{renderList(items, 0, items)}</div>;
+  gap(rows.length);
+
+  return (
+    <div className="tree" ref={treeRef}
+      onFocus={(e) => setFocusedId(e.target.closest('.row')?.dataset.id ?? null)}
+      onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setFocusedId(null); }}>
+      {out}
+    </div>
+  );
 }
 
 window.BacklogTree = BacklogTree;

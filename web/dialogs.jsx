@@ -11,6 +11,8 @@ function RichTextEditor({ value, onChange, placeholder = "Add details...", colla
   const toolbarRef = useRefD(null);
   const isEditingRef = useRefD(false);
   const prevValueRef = useRefD(value);
+  const [linkUrl, setLinkUrl] = useStateD(null); // text of the link field; null when it is hidden
+  const linkRangeRef = useRefD(null);
 
   // Initialize editor content only when value changes externally (not from our own edits)
   useEffectD(() => {
@@ -22,7 +24,11 @@ function RichTextEditor({ value, onChange, placeholder = "Add details...", colla
         prevValueRef.current = value;
       }
     }
-  }, [value]);
+  }, [value, isExpanded]);
+
+  // The dialog sets the text just after it opens. Without this the field looks empty,
+  // and typing there would replace the existing text.
+  useEffectD(() => { if (value) setIsExpanded(true); }, [value]);
 
   const handleInput = useCallbackD(() => {
     if (editorRef.current) {
@@ -82,9 +88,28 @@ function RichTextEditor({ value, onChange, placeholder = "Add details...", colla
   }, [execCmd]);
 
   const insertLink = useCallbackD(() => {
-    const url = prompt('Enter URL:');
-    if (url) execCmd('createLink', url);
-  }, [execCmd]);
+    // The link field takes the focus, so remember what was selected.
+    const sel = window.getSelection();
+    const inside = sel.rangeCount > 0 && editorRef.current?.contains(sel.anchorNode);
+    linkRangeRef.current = inside ? sel.getRangeAt(0).cloneRange() : null;
+    setLinkUrl('');
+  }, []);
+
+  const closeLink = () => {
+    setLinkUrl(null);
+    editorRef.current?.focus();
+    if (!linkRangeRef.current) return;
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(linkRangeRef.current);
+  };
+
+  const applyLink = () => {
+    const url = externalUrl(linkUrl);
+    if (!url) return;
+    closeLink();
+    execCmd('createLink', url);
+  };
 
   const insertImage = useCallbackD(() => {
     const input = document.createElement('input');
@@ -186,6 +211,20 @@ function RichTextEditor({ value, onChange, placeholder = "Add details...", colla
           <svg width="8" height="8" viewBox="0 0 10 10"><polyline points="2,4 5,7 8,4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>
         </button>
       </div>
+      {linkUrl !== null && (
+        <div className="rte-link">
+          <input className="text-input" autoFocus value={linkUrl} aria-label="Link address"
+            placeholder="https://example.com"
+            onChange={(e) => setLinkUrl(e.target.value)}
+            onKeyDown={(e) => {
+              // Keep Enter and Escape from saving or closing the whole dialog.
+              if (e.key === 'Enter')  { e.preventDefault(); applyLink(); }
+              if (e.key === 'Escape') { e.stopPropagation(); closeLink(); }
+            }}/>
+          <button type="button" className="btn-secondary" onClick={closeLink}>Cancel</button>
+          <button type="button" className="btn-primary" disabled={!externalUrl(linkUrl)} onClick={applyLink}>Insert link</button>
+        </div>
+      )}
       {showCopyMenu && (
         <div className="rte-copy-menu" style={{ left: copyMenuPos.x, top: copyMenuPos.y }}>
           <button type="button" onClick={() => copyAs('html')}>Copy for Docs/Word</button>
@@ -238,7 +277,7 @@ function DialogHeader({ eyebrow, title, onClose, id }) {
         <h3 id={id} className="dlg-title">{title}</h3>
       </div>
       {onClose && (
-        <button className="dlg-close" onClick={onClose} aria-label="Close">
+        <button type="button" className="dlg-close" onClick={onClose} aria-label="Close">
           <svg width="14" height="14" viewBox="0 0 16 16"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"/></svg>
         </button>
       )}
@@ -247,31 +286,41 @@ function DialogHeader({ eyebrow, title, onClose, id }) {
 }
 
 // --- Item editor (used for both edit and add) ---
-function ItemDialog({ open, mode, initial, onClose, onSubmit, recentTags = [] }) {
-  const [title, setTitle] = useStateD("");
-  const [body, setBody] = useStateD(null);
-  const [priority, setPriority] = useStateD("P2");
-  const [status, setStatus] = useStateD("open");
-  const [due, setDue] = useStateD("");
-  const [tags, setTags] = useStateD([]);
+// `play` ({ patch, done }) is set while an agent changes the item: the fields change one after
+// another, then done(true) is called, or done(false) if the user closes the dialog before that.
+function ItemDialog({ open, mode, initial, onClose, onSubmit, recentTags = [], play }) {
+  const [title, setTitle] = useStateD(initial?.title || "");
+  const [body, setBody] = useStateD(initial?.body || null);
+  const [priority, setPriority] = useStateD(initial?.priority || "P2");
+  const [status, setStatus] = useStateD(initial?.status || "open");
+  const [due, setDue] = useStateD(initial?.due || "");
+  const [tags, setTags] = useStateD(initial?.tags || []);
   const [tagInput, setTagInput] = useStateD("");
-  const [reason, setReason] = useStateD("");
-  const [progress, setProgress] = useStateD(0);
+  const [reason, setReason] = useStateD(initial?.reason || "");
+  const [progress, setProgress] = useStateD(snapProgress(initial?.progress ?? 0));
   const titleRef = useRefD(null);
 
+  // The first render already has the right values and the focus: whoever types at once
+  // would otherwise add to the previous item's text.
+  React.useLayoutEffect(() => { if (!play) titleRef.current?.focus(); }, []);
+
   useEffectD(() => {
-    if (!open) return;
-    setTitle(initial?.title || "");
-    setBody(initial?.body || null);
-    setPriority(initial?.priority || "P2");
-    setStatus(initial?.status || "open");
-    setDue(initial?.due || "");
-    setTags(initial?.tags || []);
-    setTagInput("");
-    setReason(initial?.reason || "");
-    setProgress(initial?.progress ?? 0);
-    setTimeout(() => titleRef.current?.focus(), 50);
-  }, [open, initial]);
+    if (!play) return;
+    const set = { title: setTitle, body: setBody, priority: setPriority, status: setStatus,
+      due: v => setDue(v || ""), tags: setTags, reason: v => setReason(v || ""), progress: setProgress };
+    let open = true;
+    (async () => {
+      await pause(250);
+      for (const [key, value] of Object.entries(play.patch)) {
+        if (!open) return;
+        set[key](value);
+        await pause(150);
+      }
+      await pause(350);
+      if (open) play.done(true);
+    })();
+    return () => { open = false; play.done(false); };
+  }, []);
 
   const addTag = (t) => {
     const v = t.trim().replace(/^#/, "");
@@ -283,7 +332,7 @@ function ItemDialog({ open, mode, initial, onClose, onSubmit, recentTags = [] })
 
   const submit = (e) => {
     e?.preventDefault();
-    if (!title.trim()) return;
+    if (play || !title.trim()) return;
     // Reconcile progress with status before submitting.
     let outProgress = snapProgress(progress);
     if (status === "done") outProgress = 100;
@@ -305,12 +354,12 @@ function ItemDialog({ open, mode, initial, onClose, onSubmit, recentTags = [] })
       <form onSubmit={submit}>
         <DialogHeader
           id="dlg-item-title"
-          eyebrow={mode === "view" ? "Archived item" : mode === "edit" ? "Edit item" : (mode === "add-child" ? "Add sub-item" : "New item")}
+          eyebrow={play ? "An agent is working" : mode === "view" ? "Archived item" : mode === "edit" ? "Edit item" : (mode === "add-child" ? "Add sub-item" : "New item")}
           title={mode === "view" ? "View details (read-only)" : mode === "edit" ? "Edit details" : "Create item"}
           onClose={onClose}
         />
 
-        <div className="dlg-body">
+        <div className="dlg-body" inert={play ? "" : undefined}>
           <div className="field">
             <label className="field-label">Title</label>
             <input
@@ -444,10 +493,10 @@ function ItemDialog({ open, mode, initial, onClose, onSubmit, recentTags = [] })
             </>
           ) : (
             <>
-              <span className="dlg-hint">⌘↩ to save · Esc to cancel</span>
+              <span className="dlg-hint">{play ? "Esc to stop the agent's change" : "⌘↩ to save · Esc to cancel"}</span>
               <div className="dlg-foot-actions">
                 <button type="button" className="btn-secondary" onClick={onClose}>Cancel</button>
-                <button type="submit" className="btn-primary" disabled={!title.trim()}>
+                <button type="submit" className="btn-primary" disabled={!!play || !title.trim()}>
                   {mode === "edit" ? "Save changes" : "Create item"}
                 </button>
               </div>
@@ -460,10 +509,10 @@ function ItemDialog({ open, mode, initial, onClose, onSubmit, recentTags = [] })
 }
 
 // --- Confirm dialog ---
-function ConfirmDialog({ open, title, message, detail, confirmLabel = "Confirm", danger = false, onCancel, onConfirm }) {
+function ConfirmDialog({ open, eyebrow = "Confirm", title, message, detail, confirmLabel = "Confirm", danger = false, alternative, onCancel, onConfirm }) {
   return (
     <Dialog open={open} onClose={onCancel} width={420} labelledBy="dlg-confirm-title">
-      <DialogHeader id="dlg-confirm-title" eyebrow="Confirm" title={title} onClose={onCancel}/>
+      <DialogHeader id="dlg-confirm-title" eyebrow={eyebrow} title={title} onClose={onCancel}/>
       <div className="dlg-body">
         <p className="dlg-msg">{message}</p>
         {detail && <div className="dlg-detail">{detail}</div>}
@@ -472,6 +521,9 @@ function ConfirmDialog({ open, title, message, detail, confirmLabel = "Confirm",
         <span/>
         <div className="dlg-foot-actions">
           <button type="button" className="btn-secondary" onClick={onCancel}>Cancel</button>
+          {alternative && (
+            <button type="button" className="btn-secondary" onClick={alternative.onClick}>{alternative.label}</button>
+          )}
           <button type="button"
             className={danger ? "btn-danger" : "btn-primary"}
             onClick={onConfirm} autoFocus>{confirmLabel}</button>

@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "The page can call the commands defined by this app, and hear when the window is closing.",
+  "windows": ["main"],
+  "permissions": ["core:event:allow-listen"]
+}

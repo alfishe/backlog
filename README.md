@@ -4,6 +4,10 @@ A minimalist, single-user task manager where **a single Markdown file is your da
 
 No cloud. No accounts. No vendor lock-in. Your tasks live in a plain `backlog.md` file you can read, edit, and version-control with any tool you already use.
 
+- **Desktop app** for macOS, Windows and Linux: [download](https://github.com/alfishe/backlog/releases), choose a folder, done.
+- **Built-in MCP server**: AI agents [work with your backlog](#let-an-ai-agent-work-with-your-backlog) while you watch each change on screen.
+- Or run it from a small local server, or as a single HTML file.
+
 *Main view*
 ![Main view](doc/images/screenshot_01.png)
 
@@ -25,12 +29,59 @@ No cloud. No accounts. No vendor lock-in. Your tasks live in a plain `backlog.md
 
 ## Quick Start
 
-### Option A: Python Server (all browsers)
+### Option A: Desktop App (macOS, Windows, Linux)
+
+Download a package from the [releases page](https://github.com/alfishe/backlog/releases):
+
+| System | Package |
+|--------|---------|
+| macOS 13.3 or later, Intel and Apple Silicon | `.dmg` |
+| Windows 10 and 11, x64 | `-setup.exe`, needs no administrator rights |
+| Ubuntu 22.04 or later and similar, x64 and arm64 | `.deb`, or `.AppImage` to run without installing |
+
+On the first start, choose the folder for `backlog.md`. The server and the browser version
+can use the same folder.
+
+The packages are not signed with a paid certificate, so the first start needs one extra step:
+
+- **macOS:** open the app once, then allow it in System Settings → Privacy & Security → Open Anyway.
+- **Windows:** in the SmartScreen window, choose More info → Run anyway.
+- **AppImage:** make the file executable first: `chmod +x Personal-Backlog*.AppImage`.
+
+Each release has a `SHA256SUMS` file. Check a download with `shasum -a 256 <file>`
+(Windows: `certutil -hashfile <file> SHA256`).
+
+#### Let an AI Agent Work with Your Backlog
+
+Agents can control the running desktop app through MCP. There is nothing to set up in the app.
+For Claude Code:
+
+```bash
+claude mcp add --scope user --transport http backlog http://127.0.0.1:47615/mcp
+```
+
+Then ask for example "take the next P0 task from my backlog and mark it as done when you finish".
+You see each change on screen: the list scrolls, the dialog opens, fields change.
+
+| An agent can | For example |
+|--------------|-------------|
+| Find and read | Search with the same filters as you, on screen or in the background; read details, history and statistics |
+| Change items | Add whole trees, edit any field, move, delete, archive and restore |
+| Change the view | Filters, order, theme, status icons, density; scroll to an item and mark it |
+| Handle the files | Export, import, back up, restore, open another folder |
+
+If you have a dialog open or are typing a search, the agent has to wait or work around you. The Admin page
+has commands to copy, a faster mode that shows only the result, and a switch to turn access off.
+Other MCP clients use the same address, or start the program `personal-backlog-mcp` from the app's folder.
+
+Only programs on this computer can connect, and web pages cannot. Details: [Agent interface](doc/desktop/05-agent-interface.md).
+
+### Option B: Python Server (all browsers)
 
 Works with Chrome, Firefox, Safari — any browser. The server is a single Python file with zero dependencies.
 
 ```bash
-cd personal-backlog
+git clone https://github.com/alfishe/backlog.git && cd backlog
 python3 server/server.py --port 8080
 ```
 
@@ -42,7 +93,7 @@ The server creates `backlog.md`, `backups/`, and `stats.jsonl` in its own direct
 python3 server/server.py --port 8080 --dir ~/my-backlog
 ```
 
-### Option B: Standalone HTML (Chrome / Edge — file system; Firefox / Safari — IndexedDB)
+### Option C: Standalone HTML (Chrome / Edge — file system; Firefox / Safari — IndexedDB)
 
 No Python needed. Just open the HTML file:
 
@@ -121,29 +172,38 @@ The `restore-path` stores the original parent chain, allowing items to be restor
 - **Tags** — free-form labels with autocomplete
 - **Quick search** — instant text search across title, body, and tags with hierarchical parent visibility
 - **Integrity checks** — SHA-256 checksum on every save; warning-only on mismatch
-- **Automatic backups** — timestamped on every save, rotating retention
+- **Automatic backups** — on every save; all are kept for an hour, then one per hour for 7 days, then one per day forever
 - **Stats & metrics** — items created/completed, avg time in-progress, most active project — all from real history data
 - **Import/Export** — Markdown or JSON, with checksum validation
 - **Archive** — move done/cancelled items to separate `archive.md` to reduce clutter; searchable archive with restore capability; items return to original location
 - **Admin page** — health monitoring, backup browser, archive manager, stats overview, manual actions
 - **Dark mode** — system / light / dark, configurable in Admin → Appearance; persisted across reloads
 - **Icon sets** — 4 styles (Color, Flat, Emoji, ASCII), configurable in Admin → Appearance; persisted across reloads
+- **Desktop app** — saves before closing, works without a browser or Python, loads nothing from the network, shows its version in a status bar
+- **AI agents** — control the desktop app through MCP, with every change visible on screen
+- **Large backlogs** — made for 10,000 items and tested with 100,000
 - **Chrome / Edge direct file access** — reads and writes `backlog.md` on disk directly via the File System Access API; no server needed
 - **Firefox / Safari support** — full read-write via IndexedDB when File System Access API is unavailable; export to `.md`/`.json` anytime to get a portable file
 
-## Two Storage Modes
+### When the File Changes Outside the App
+
+- With no unsaved edits, the app reloads the file within about 5 seconds.
+- With unsaved edits, it asks which version to keep. If you keep yours, the version on disk goes to `backups/` first.
+- If the file cannot be read, saving is turned off until it loads again, so a damaged file is never overwritten.
+
+## Storage Modes
 
 The app detects which mode to use automatically:
 
-| | API Server | Direct File Access | IndexedDB fallback |
-|---|---|---|---|
-| **How to start** | Run `python3 server/server.py` | Open `webapp/index-style-v2.html` in Chrome/Edge | Open in Firefox / Safari |
-| **Works in** | Any browser | Chrome, Edge only | Firefox, Safari |
-| **Storage via** | HTTP REST API | File System Access API | IndexedDB (browser-local) |
-| **Folder picker** | Not needed | Required on first launch | Not needed |
-| **Saves to disk** | Yes — plain `.md` file | Yes — plain `.md` file | No — browser storage only |
-| **LAN access** | Yes (phone, tablet) | No (local browser only) | No |
-| **Admin shows paths** | Yes (full path) | Folder name only | — |
+| | Desktop app | API Server | Direct File Access | IndexedDB fallback |
+|---|---|---|---|---|
+| **How to start** | Install a package | Run `python3 server/server.py` | Open `webapp/index-style-v2.html` in Chrome/Edge | Open in Firefox / Safari |
+| **Works in** | macOS, Windows, Linux | Any browser | Chrome, Edge only | Firefox, Safari |
+| **Storage via** | Built-in Rust code | HTTP REST API | File System Access API | IndexedDB (browser-local) |
+| **Folder picker** | On first launch | Not needed | Required on first launch | Not needed |
+| **Saves to disk** | Yes — plain `.md` file | Yes — plain `.md` file | Yes — plain `.md` file | No — browser storage only |
+| **LAN access** | No | Yes (phone, tablet) | No (local browser only) | No |
+| **Admin shows paths** | Yes (full path) | Yes (full path) | Folder name only | — |
 
 ### Why the Folder Picker? (Direct Mode)
 
@@ -181,7 +241,7 @@ Both versions read and write the **exact same `backlog.md` format**. The Parser 
 
 ### Important Notes
 
-- **Don't run both modes simultaneously** against the same `backlog.md` — the last writer wins and you may lose edits.
+- **Don't run several modes simultaneously** against the same `backlog.md`. The desktop app notices changes by others and asks which version to keep, but the server and the browser version can overwrite its changes.
 - **External edits** (Vim, VS Code, etc.) are detected automatically via checksum polling every 5 seconds. If you have unsaved changes in the app, you'll get a conflict resolution dialog.
 - The **checksum is a save indicator**, not a gate. If it mismatches (e.g. you edited the file by hand), the app still loads it — just with a yellow warning banner. The next save recalculates a correct checksum.
 
@@ -191,16 +251,25 @@ Both versions read and write the **exact same `backlog.md` format**. The Parser 
 personal-backlog/
 ├── README.md
 ├── doc/
+│   ├── desktop/                          # Desktop app: design, plan and tests
+│   ├── releases/                         # Release notes, one file per version
 │   ├── requirements/requirements.md      # Functional & non-functional requirements
 │   └── architecture/
 │       ├── architecture.md               # High-level architecture
 │       └── tdd.md                        # Technical Design Document
 ├── server/
-│   ├── server.py                         # Python REST API server (~450 LoC, stdlib only)
+│   ├── server.py                         # Python REST API server (~500 LoC, stdlib only)
 │   ├── backlog.md                        # Master data file (created on first run)
 │   ├── archive.md                        # Archived items (created on first archive)
 │   ├── backups/                          # Automatic timestamped backups
 │   └── stats.jsonl                       # Append-only analytics log
+├── src-tauri/                            # Desktop app (Tauri 2)
+│   ├── src/                              # Window, commands, closing, menu
+│   ├── store/                            # Files: atomic saves, conflicts, backups, archive
+│   ├── agent/                            # MCP server, bridge and list of methods for AI agents
+│   ├── icons/                            # Written by tools/icons
+│   └── e2e/                              # Tests, benchmark and long run of the real app
+├── tools/icons/                          # Icon generator
 ├── web/                                  # V2 source code (React 18 + JSX) + build tooling
 │   ├── index.html                        # Dev entry point (React + Babel from CDN)
 │   ├── styles.css                        # All CSS
@@ -209,15 +278,16 @@ personal-backlog/
 │   ├── app.jsx                           # Root App component, state, save/load lifecycle
 │   ├── tree.jsx                          # Task tree rendering
 │   ├── dialogs.jsx                       # Modal dialogs
+│   ├── agent.jsx                         # What AI agents can do in the desktop app
 │   ├── admin.jsx                         # Admin dashboard
 │   ├── filter-panel.jsx                  # Filter sidebar
 │   ├── tweaks-panel.jsx                  # Settings panel
 │   ├── data.jsx                          # Seed data (test-only, not loaded by default)
 │   ├── bundle.js                         # Build tool: multi-file JSX → single HTML
-│   ├── package.json                      # @babel/core + @babel/preset-react
+│   ├── package.json                      # Locked React, Babel and Tauri CLI versions
 │   └── node_modules/
 ├── webapp/                               # Built output — ready to open or deploy
-│   └── index-style-v2.html              # Self-contained single-file SPA (~361 KB)
+│   └── index-style-v2.html              # Self-contained single-file SPA (~500 KB)
 ```
 
 ## Development
@@ -234,20 +304,34 @@ python3 -m http.server 9000
 
 ```bash
 cd web
-npm install          # once, to install @babel/core + @babel/preset-react
-node bundle.js index.html ../webapp/index-style-v2.html
+npm ci           # once
+npm test         # parser, storage and build tests
+npm run build    # writes ../webapp/index-style-v2.html
 ```
 
-The bundler pre-compiles all JSX, swaps React dev CDN builds for production minified builds, removes Babel entirely, and writes a single self-contained HTML file to `webapp/`.
+The bundler pre-compiles all JSX, puts in the production React builds from `node_modules`, removes Babel entirely, and writes a single self-contained HTML file to `webapp/`.
+
+### Building the Desktop App
+
+Needs Rust 1.94 or later, a C++20 compiler and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
+
+```bash
+cd web
+npm ci
+npm run build:app    # packages for this system, in src-tauri/target/release/bundle
+```
+
+Tests are described in the [test plan](doc/desktop/04-test-plan.md). To release, set the version
+in `src-tauri/Cargo.toml`, write `doc/releases/v<version>.md`, then push a tag such as `v0.3.0`. The
+release workflow builds and tests all packages and creates a draft release with these notes.
 
 See [`doc/architecture/tdd.md`](doc/architecture/tdd.md) for full technical details.
 
 ### Requirements
 
 - **Runtime**: Python 3.8+ (server), any modern browser
-- **Development**: Node.js 18+ (for the bundler only)
-- **Bundler deps**: `cd web && npm install`
+- **Development**: Node.js 22+, and Rust and a C++20 compiler for the desktop app
 
 ## License
 
-Personal use. Do whatever you want with it.
+MIT, see [LICENSE](LICENSE).

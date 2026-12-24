@@ -1,0 +1,33 @@
+[workspace]
+members = ["agent", "store"]
+# Resolver 3 picks dependency versions that support rust-version.
+resolver = "3"
+
+[workspace.package]
+rust-version = "1.94"
+
+[package]
+name = "personal-backlog"
+version = "0.3.0"
+edition = "2021"
+rust-version.workspace = true
+publish = false
+
+[features]
+# End-to-end tests: adds a WebDriver server. Never enable it in a release.
+e2e = ["dep:tauri-plugin-wdio-webdriver"]
+
+[build-dependencies]
+cc = "1"
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+agent-server = { path = "agent" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+store = { path = "store" }
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-wdio-webdriver = { version = "2", optional = true }

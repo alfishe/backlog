@@ -1,0 +1,72 @@
+{
+  "productName": "Personal Backlog",
+  "identifier": "io.github.alfishe.backlog",
+  "build": {
+    "beforeBuildCommand": {
+      "cwd": "../web",
+      "script": "npm run build:desktop"
+    },
+    "frontendDist": "../web/dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "create": false,
+        "title": "Personal Backlog",
+        "width": 1200,
+        "height": 800,
+        "minWidth": 375,
+        "minHeight": 400,
+        "dragDropEnabled": false
+      }
+    ],
+    "security": {
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self'",
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' data: https:",
+        "connect-src": "ipc: http://ipc.localhost",
+        "object-src": "'none'"
+      },
+      "dangerousDisableAssetCspModification": [
+        "style-src"
+      ]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "app",
+      "dmg",
+      "nsis",
+      "deb",
+      "appimage"
+    ],
+    "category": "Productivity",
+    "shortDescription": "Task manager that keeps everything in one Markdown file",
+    "publisher": "alfishe",
+    "homepage": "https://github.com/alfishe/backlog",
+    "license": "MIT",
+    "icon": [
+      "icons/32x32.png",
+      "icons/64x64.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.png",
+      "icons/linux/hicolor/16x16/apps/personal-backlog.png",
+      "icons/linux/hicolor/24x24/apps/personal-backlog.png",
+      "icons/linux/hicolor/48x48/apps/personal-backlog.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "13.3",
+      "signingIdentity": "-"
+    },
+    "externalBin": [
+      "binaries/personal-backlog-mcp"
+    ]
+  }
+}

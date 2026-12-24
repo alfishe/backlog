@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call: # from release.yml
+
+permissions:
+  contents: read
+
+jobs:
+  icons:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m pip install "pillow>=10.1"
+      - run: python3 tools/icons/generate_icons.py check --dir src-tauri/icons
+
+  web:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: python3 -m unittest discover -s server
+        working-directory: .
+
+  app:
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev xvfb dbus-x11
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - run: npm ci && npm run build:desktop
+        shell: bash
+        working-directory: web
+      - run: cargo test --workspace --locked
+        working-directory: src-tauri
+        env:
+          STORE_OPS: 10000
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        working-directory: src-tauri
+      - run: cargo build --release --features e2e --locked
+        working-directory: src-tauri
+      - name: End-to-end tests
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a dbus-run-session --' || '' }} node --test --test-reporter=spec src-tauri/e2e/app.test.js src-tauri/e2e/agent.test.js
+        shell: bash
+        timeout-minutes: 20
+        env:
+          E2E_PROFILE: release
+          E2E_TIMEOUT: 60000
+          E2E_LOG: e2e.log
+      - name: What the end-to-end tests did
+        if: always()
+        run: cat e2e.log || true
+        shell: bash
+      - name: Speed with 10,000 items
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a dbus-run-session --' || '' }} node src-tauri/e2e/bench.js --items 10000 --shape nested,flat --check 2
+        shell: bash
