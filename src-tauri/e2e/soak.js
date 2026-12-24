@@ -4,6 +4,8 @@
 //   node src-tauri/e2e/soak.js [--minutes 120] [--items 10000] [--shape nested]
 process.env.E2E_PROFILE ||= 'release';
 process.env.E2E_TIMEOUT ||= '60000'; // a busy computer is no reason to stop
+// WebView2 can collect garbage on request, which makes its numbers steady.
+process.env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS ||= '--js-flags=--expose-gc';
 const fs = require('fs');
 const { App, until, sleep } = require('./driver');
 const { measure } = require('./processes');
@@ -158,6 +160,7 @@ async function cycle(app, n) {
       await until('the new version', () => app.run(n => document.querySelector('.row .title')?.innerText === `Round ${n}`, (round + 1) % 2));
       await sleep(2000);
 
+      await app.run(() => { window.gc?.(); });
       const page = await app.run(() => ({
         elements: document.querySelectorAll('*').length, heap: performance.memory?.usedJSHeapSize / 1e6 || null,
       }));

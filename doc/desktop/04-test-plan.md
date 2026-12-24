@@ -1,6 +1,6 @@
 # Desktop app: test plan
 
-Previous: [Gap and work plan](03-gap-and-plan.md).
+Previous: [Gap and work plan](03-gap-and-plan.md). Next: [Agent interface](05-agent-interface.md).
 
 ## 1. Approach
 
@@ -135,7 +135,8 @@ where available, DOM elements, open files or handles, and response time. The run
 
 - the app crashes, or logs a panic or an uncaught JavaScript error;
 - the lowest memory use grows by more than 10% between the first and last third after
-  warm-up (garbage collection moves single values by 20% and more);
+  warm-up (garbage collection moves single values by 20% and more; on Linux with 100,000 items, run at
+  least 90 minutes);
 - DOM elements, files or handles do not return to their starting level after a cycle;
 - the final files differ from the expected result.
 
@@ -171,6 +172,11 @@ The tests of `server.py` run with `python3 -m unittest discover -s server`.
 | B1 | `webapp/index-style-v2.html` matches its source; the desktop page has no remote URLs; a missing dependency fails the build |
 | B2 | `generate_icons.py check` passes |
 | B3 | Each package installs, starts, saves an item, and uninstalls without touching the data folder |
+
+B3 is `src-tauri/e2e/package.js <package>`. It adds the item with real key presses, because
+releases have no test server inside; on Windows they go through the web view's debugging
+port. It also checks that the test server is really absent. The release workflow runs it for
+every package, on two versions of Ubuntu and on both kinds of Mac.
 
 ## 8. Manual checklist before a release
 

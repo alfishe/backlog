@@ -4,11 +4,19 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call: # from release.yml
 
 permissions:
   contents: read
 
 jobs:
+  icons:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m pip install "pillow>=10.1"
+      - run: python3 tools/icons/generate_icons.py check --dir src-tauri/icons
+
   web:
     strategy:
       fail-fast: false

@@ -1,0 +1,125 @@
+# Builds and tests all packages. A tag vX.Y.Z also creates a draft release, which a person
+# publishes. Started by hand, it only builds and tests.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag matches the app version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -n 1)
+          echo "App version: $version, tag: $GITHUB_REF_NAME"
+          [ "$GITHUB_REF_NAME" = "v$version" ]
+
+  tests:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos, os: macos-latest, target: universal-apple-darwin }
+          - { name: windows, os: windows-latest, target: x86_64-pc-windows-msvc }
+          # The oldest supported system: packages do not run on older ones than this.
+          - { name: linux-x64, os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { name: linux-arm64, os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev xdg-utils file
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup target add ${{ matrix.target == 'universal-apple-darwin' && 'x86_64-apple-darwin aarch64-apple-darwin' || matrix.target }}
+      - run: npm ci && npm run build:app -- --target ${{ matrix.target }} -- --locked
+        working-directory: web
+      # GitHub would change spaces in the names, and the checksum list would not match.
+      - run: |
+          mkdir packages
+          find src-tauri/target/${{ matrix.target }}/release/bundle -maxdepth 2 -type f \
+            \( -name '*.dmg' -o -name '*-setup.exe' -o -name '*.deb' -o -name '*.AppImage' \) \
+            -exec cp {} packages/ \;
+          cd packages
+          for f in *; do mv "$f" "${f// /-}"; done
+          ls -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-${{ matrix.name }}
+          path: packages/
+          if-no-files-found: error
+
+  install:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos, os: macos-latest }
+          - { name: macos, os: macos-15-intel }
+          - { name: windows, os: windows-latest }
+          - { name: linux-x64, os: ubuntu-22.04 }
+          - { name: linux-x64, os: ubuntu-24.04 }
+          - { name: linux-arm64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages-${{ matrix.name }}
+          path: packages
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb dbus-x11 xdotool
+      - shell: bash
+        run: |
+          for f in packages/*; do
+            echo "== $f"
+            ${{ runner.os == 'Linux' && 'xvfb-run -a dbus-run-session --' || '' }} node src-tauri/e2e/package.js "$f"
+          done
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [tests, install]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: packages-*
+          path: packages
+          merge-multiple: true
+      - run: sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+        working-directory: packages
+      - run: gh release create "$GITHUB_REF_NAME" packages/* --draft --verify-tag --generate-notes --title "Personal Backlog $GITHUB_REF_NAME"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

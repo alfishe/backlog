@@ -135,7 +135,7 @@ The UI must provide filters for:
 ### 5.1 Automatic Rotating Backups (REQ-B-001)
 - On every successful save, a timestamped copy is written to a `./backups/` directory.
 - Naming convention: `backlog_YYYY-MM-DD_HH-mm-ss.md`
-- Rotation policy: keep **at least 7 days** of backups. Older backups may be pruned automatically, but the most recent backup from each calendar day must be preserved for 30 days.
+- Rotation policy: keep all backups from the last hour, then the newest of each hour for 7 days, then the newest of each day until day 30. Never delete the most recent backup.
 
 ### 5.2 Recovery UI (REQ-B-002)
 - The **Admin / Maintenance** page (see §6) lists available backups with:
@@ -191,6 +191,8 @@ A separate **append-only** stats store (implementation-agnostic: JSONL file, SQL
 | REQ-NF-004 | All dates/times are stored in UTC, displayed in the user's local timezone. |
 | REQ-NF-005 | The UI must be keyboard-navigable (expand/collapse, toggle status, quick filter shortcuts). |
 | REQ-NF-006 | The UI must be responsive and usable on screens down to 375 px width (mobile). |
+| REQ-NF-007 | A desktop app must run on macOS 13.3+, Windows 10+ and Ubuntu 22.04+ without Python or a separate browser, using the same files as the other versions. |
+| REQ-NF-008 | The desktop app must stay usable with 10,000 items; see the [budgets](../desktop/02-target-design.md). |
 
 ## 9. Out of Scope / Future Considerations
 

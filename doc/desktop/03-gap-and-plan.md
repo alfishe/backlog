@@ -144,22 +144,42 @@ The random-operation test ran clean under AddressSanitizer and ThreadSanitizer (
 macOS), AddressSanitizer (Windows), Valgrind (Linux) and `leaks` (macOS). To check the
 test itself, five faults were put into the store one at a time; it found all five.
 
-Long runs with 100,000 items: macOS and Windows passed 30 minutes. Linux failed that run
-at first (1,182 to 1,409 MB). In a longer run, its lowest memory use went up and down
-between 1.0 and 1.6 GB without a trend, so the short run had measured noise.
+Long runs of the app, with the lowest memory use of the first and last third:
 
-Still open: with 10,000 items on Windows, memory without the JS heap grew from about
-630 to 675 MB in 90 minutes, slower towards the end. Find out whether this is a cache
-or a leak.
+| Items | macOS | Linux | Windows |
+|------:|-------|-------|---------|
+| 10,000, 2 hours | 253 to 240 MB, 1,682 cycles | 510 to 550 MB, 1,568 cycles | See below |
+| 100,000 | 404 to 383 MB, 30 minutes | 1,215 to 1,071 MB, 90 minutes | 973 to 899 MB, 30 minutes |
+
+Linux failed its first 30-minute run with 100,000 items (1,182 to 1,409 MB). Garbage
+collection moves its memory by hundreds of megabytes, so that run was too short.
+
+With 10,000 items on Windows, the 2-hour run failed: 502 to 727 MB. It measured memory
+that was waiting for garbage collection. The script now asks WebView2 to collect garbage
+before each measurement. In a run with that change, the lowest memory use was 571 MB in
+minutes 10 to 20 and 597 MB in minutes 40 to 48, and the JS heap kept returning to about
+50 MB. A full 2-hour run with this change is still to be done.
 
 ### Phase 6: packages and release
 
 | ID | Change | Tests |
 |----|--------|-------|
-| G33 | Icon set (`box`, `graphite`) is in `src-tauri/icons`; connect it in `tauri.conf.json` and the web page | B2 |
+| G33 | Use the icon set (`box`, `graphite`) in the packages and the web page | B2 |
 | G34 | Release workflow with all packages and checksums | B3 |
 | G35 | Install and start test for each package | B3 |
 | G36 | Update README, `architecture.md`, `tdd.md` and `requirements.md` | Review |
+
+Built and tested by hand, each with install, start, add an item, uninstall:
+
+| Package | Tested on |
+|---------|-----------|
+| Universal `.dmg` | macOS 15.7, Apple Silicon |
+| `-setup.exe` | Windows 10 |
+| `.deb` and `.AppImage`, x64 | Clean Ubuntu 22.04, 24.04 and 26.04 (containers) |
+
+Not tested yet: the Intel half of the macOS app, the Linux arm64 packages, and the release
+workflow itself. The workflow tests the first two when it runs. The AppImage expects the
+graphics libraries (Mesa) that every desktop system has.
 
 ## 3. Risks
 

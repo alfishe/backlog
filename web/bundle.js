@@ -4,7 +4,7 @@
  * self-contained .html artifact, ready to open offline.
  *
  * What it does:
- *   - Inlines every local <script src> and <link rel="stylesheet" href>.
+ *   - Inlines every local <script src>, <link rel="stylesheet" href> and PNG icon.
  *   - Pre-compiles JSX (type="text/babel") to plain JS using @babel/core,
  *     then removes the Babel CDN <script> tag — it's no longer needed.
  *   - Replaces React/ReactDOM dev CDN builds with the production builds from
@@ -112,6 +112,14 @@ function inlineStylesheets(html) {
   return out + html.slice(cursor);
 }
 
+// ---- Inline the page icon ----------------------------------------------------
+function inlineIcon(html) {
+  return html.replace(/(<link\b[^>]*\brel="icon"[^>]*\bhref=")([^":]+\.png)"/i, (_, start, href) => {
+    console.log(`  ✓ icon ${href}`);
+    return `${start}data:image/png;base64,${fs.readFileSync(path.resolve(inputDir, href), 'base64')}"`;
+  });
+}
+
 // ---- Inline / swap / remove <script src="..."> tags -------------------------
 function inlineScripts(html) {
   const comments = commentSpans(html);
@@ -188,6 +196,7 @@ if (desktop) html = html.replace(/^.*<link\b[^>]*https:\/\/fonts\.[^>]*>.*\n/gm,
 
 console.log('\nStylesheets:');
 html = inlineStylesheets(html);
+html = inlineIcon(html);
 
 console.log('\nScripts:');
 html = inlineScripts(html);

@@ -4,7 +4,9 @@
 
 > **One deliverable.** The app ships as a single self-contained HTML file (`webapp/index-style-v2.html`). It talks to the filesystem either through a minimal localhost Python server **or** directly via the browser's File System Access API — no cloud, no accounts, no external CDNs at runtime.
 >
-> The user chooses the mode by how they open the app: run `python3 server/server.py` for universal browser support, or open the HTML file directly in Chrome/Edge for a zero-install experience.
+> The same page also runs inside a **desktop app** for macOS, Windows and Linux (Tauri), which reads and writes the files itself.
+>
+> The user chooses the mode by how they open the app: install the desktop package, run `python3 server/server.py` for universal browser support, or open the HTML file directly in Chrome/Edge for a zero-install experience.
 >
 > *The source code lives in `web/` as React 18 + JSX files and is compiled to the single-file artifact by `web/bundle.js`. The build step is only needed when changing source; users only ever touch the output.*
 
@@ -52,7 +54,19 @@ backlog.md  backups/   stats.jsonl
 (master)    (rotating) (append-only)
 ```
 
-> **Note:** Firefox and Safari do not support the File System Access API. Opening the HTML file directly in those browsers starts the app in read-only mode with a warning banner. Use Mode A (Python server) for full functionality in any browser.
+> **Note:** Firefox and Safari do not support the File System Access API. Opening the HTML file directly there keeps the data in the browser (IndexedDB) instead of a file. Use the server or the desktop app to work with `backlog.md`.
+
+### Mode C — Desktop app (macOS, Windows, Linux)
+
+```mermaid
+flowchart TB
+    P["Web view: the same page, without web fonts"] -->|"Tauri commands"| R["Rust: window, commands, closing"]
+    R --> S["store crate: revisions, atomic saves, backups, archive"]
+    S --> F["backlog.md, archive.md, backups/"]
+```
+
+The page cannot name a path or reach the network. See the [target design](../desktop/02-target-design.md)
+and the [test plan](../desktop/04-test-plan.md).
 
 ## 3. Technology Stack
 
@@ -65,6 +79,7 @@ backlog.md  backups/   stats.jsonl
 | **Icons / graphics** | Inline SVG | Scalable, styleable with CSS, no network requests. |
 | **Server (API mode)** | Python 3 `http.server` | Ships with macOS/Linux/Windows; zero pip installs. |
 | **Server (Direct mode)** | File System Access API | Native browser API for Chrome/Edge; zero install. Not available in Firefox/Safari. |
+| **Desktop app** | Tauri 2, Rust | Uses the system's web view, so packages stay small; no Python inside. |
 | **Master storage** | Markdown file (`backlog.md`) | Human-readable, diff-friendly, matches requirements exactly. |
 | **Backup storage** | Filesystem directory (`backups/`) | Simple rotation via filename sorting. |
 | **Stats storage** | JSONL file (`stats.jsonl`) | Append-only, no locking complexity, human-readable, trivial to parse. |
@@ -94,8 +109,9 @@ The source code is split across files in `web/` and compiled to a single self-co
 ├─────────────────────────────────────────────────────────────┤
 │  INFRASTRUCTURE LAYER                                       │
 │  ────────────────────                                       │
-│  Storage, ApiBackend, DirectBackend, SyncPoller             │
-│  Route reads/writes to disk (API or File System API).       │
+│  Storage, SyncPoller; TauriBackend, ApiBackend,             │
+│  DirectBackend, BrowserStorageBackend                       │
+│  Route reads and writes to the files.                       │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -136,11 +152,12 @@ Responsive breakpoints:
 - Desktop: sidebar filter panel + main tree.
 - Mobile (< 768 px): filter panel becomes a collapsible drawer.
 
-### 4.5 Dual-Mode Storage
+### 4.5 Storage Backends
 
 `Storage` is a thin router that picks the active backend at boot time.
 
 **Detection order:**
+0. Inside the desktop app → use `TauriBackend`.
 1. Probe `GET http://localhost:8080/api/health`. If it responds within 500 ms → use `ApiBackend`.
 2. Else if `window.showDirectoryPicker` is available → use `DirectBackend`.
 3. Else show a message: "Please run `python3 server.py` or open this page in Chrome/Edge."
@@ -225,16 +242,10 @@ Server returns { ok: true, checksum, saved }
 
 ```python
 def rotate_backups(backups_dir):
-    files = sorted(glob("backlog_*.md"), key=extract_timestamp)
-    # Keep everything for 7 days
-    for f in files:
-        if age(f) <= 7 days:
-            continue
-        # After 7 days: keep only the newest per calendar day
-        day = extract_calendar_day(f)
-        if f != newest_file_for_day(day):
-            os.remove(f)
-    # Hard cap: never delete the single most recent backup
+    # Last hour: keep all
+    # Up to 7 days: keep the newest per hour
+    # Up to 30 days: keep the newest per day
+    # Never delete the most recent backup
 ```
 
 ### 5.5 External Change Detection
@@ -345,6 +356,5 @@ node bundle.js index.html ../webapp/index-style-v2.html
 
 ## 10. Future Extensibility (No-Regret Decisions)
 
-1. **Dark mode** — CSS custom properties (`:root` variables) are used for all colors, so a theme switch is a one-line class toggle.
-2. **Multi-user** — The server already validates checksums; adding a simple session token or Basic Auth header would be trivial if needed later.
-3. **Firefox/Safari direct access** — If those browsers ever gain write access via File System Access API, `DirectBackend` will work without code changes.
+1. **Multi-user** — The server already validates checksums; adding a simple session token or Basic Auth header would be trivial if needed later.
+2. **Firefox/Safari direct access** — If those browsers ever gain write access via File System Access API, `DirectBackend` will work without code changes.

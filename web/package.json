@@ -12,6 +12,10 @@
   "scripts": {
     "build": "node bundle.js index.html ../webapp/index-style-v2.html",
     "test": "node --test \"test/*.test.js\"",
-    "build:desktop": "node bundle.js --desktop index.html dist/index.html"
+    "build:desktop": "node bundle.js --desktop index.html dist/index.html",
+    "build:app": "cd .. && tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1"
   }
 }
