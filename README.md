@@ -49,6 +49,22 @@ The packages are not signed with a paid certificate, so the first start needs on
 Each release has a `SHA256SUMS` file. Check a download with `shasum -a 256 <file>`
 (Windows: `certutil -hashfile <file> SHA256`).
 
+#### Let an AI Agent Work with Your Backlog
+
+Agents can control the running desktop app through MCP. There is nothing to set up in the app.
+For Claude Code:
+
+```bash
+claude mcp add --scope user --transport http backlog http://127.0.0.1:47615/mcp
+```
+
+Then ask for example "take the next P0 task from my backlog and mark it as done when you finish".
+You see each change on screen: the list scrolls, the dialog opens, fields change. The Admin page
+has commands to copy, a faster mode that shows only the result, and a switch to turn access off.
+Other MCP clients use the same address, or start the program `personal-backlog-mcp` from the app's folder.
+
+Only programs on this computer can connect, and web pages cannot. Details: [Agent interface](doc/desktop/05-agent-interface.md).
+
 ### Option B: Python Server (all browsers)
 
 Works with Chrome, Firefox, Safari — any browser. The server is a single Python file with zero dependencies.
@@ -153,6 +169,7 @@ The `restore-path` stores the original parent chain, allowing items to be restor
 - **Dark mode** — system / light / dark, configurable in Admin → Appearance; persisted across reloads
 - **Icon sets** — 4 styles (Color, Flat, Emoji, ASCII), configurable in Admin → Appearance; persisted across reloads
 - **Desktop app** — saves before closing, works without a browser or Python, loads nothing from the network
+- **AI agents** — control the desktop app through MCP, with every change visible on screen
 - **Large backlogs** — made for 10,000 items and tested with 100,000
 - **Chrome / Edge direct file access** — reads and writes `backlog.md` on disk directly via the File System Access API; no server needed
 - **Firefox / Safari support** — full read-write via IndexedDB when File System Access API is unavailable; export to `.md`/`.json` anytime to get a portable file
@@ -237,6 +254,7 @@ personal-backlog/
 ├── src-tauri/                            # Desktop app (Tauri 2)
 │   ├── src/                              # Window, commands, closing, menu
 │   ├── store/                            # Files: atomic saves, conflicts, backups, archive
+│   ├── agent/                            # MCP server, bridge and list of methods for AI agents
 │   ├── icons/                            # Written by tools/icons
 │   └── e2e/                              # Tests, benchmark and long run of the real app
 ├── tools/icons/                          # Icon generator
@@ -248,6 +266,7 @@ personal-backlog/
 │   ├── app.jsx                           # Root App component, state, save/load lifecycle
 │   ├── tree.jsx                          # Task tree rendering
 │   ├── dialogs.jsx                       # Modal dialogs
+│   ├── agent.jsx                         # What AI agents can do in the desktop app
 │   ├── admin.jsx                         # Admin dashboard
 │   ├── filter-panel.jsx                  # Filter sidebar
 │   ├── tweaks-panel.jsx                  # Settings panel
@@ -282,7 +301,7 @@ The bundler pre-compiles all JSX, puts in the production React builds from `node
 
 ### Building the Desktop App
 
-Needs Rust 1.94 or later and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
+Needs Rust 1.94 or later, a C++20 compiler and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
 
 ```bash
 cd web
@@ -299,7 +318,7 @@ See [`doc/architecture/tdd.md`](doc/architecture/tdd.md) for full technical deta
 ### Requirements
 
 - **Runtime**: Python 3.8+ (server), any modern browser
-- **Development**: Node.js 22+, and Rust for the desktop app
+- **Development**: Node.js 22+, and Rust and a C++20 compiler for the desktop app
 
 ## License
 

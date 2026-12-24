@@ -1,0 +1,11 @@
+[package]
+name = "agent-server"
+version = "0.1.0"
+edition = "2021"
+rust-version.workspace = true
+license = "MIT"
+publish = false
+description = "MCP, web API and events on a local port, for agents; std only"
+
+[lints.rust]
+unsafe_code = "deny"

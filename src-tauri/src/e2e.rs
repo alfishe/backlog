@@ -29,6 +29,10 @@ pub fn hidden() -> bool {
     env::var_os("E2E_HIDDEN").is_some()
 }
 
+pub fn settings() -> PathBuf {
+    dir().join("settings.json")
+}
+
 /// Stands in for the save dialog. No answer means that the user cancelled.
 pub fn export_path(name: &str) -> Option<PathBuf> {
     let folder = dir().join("exports");

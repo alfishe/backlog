@@ -17,7 +17,7 @@ function loadApp(globals = {}) {
   };
   ctx.window = ctx;
   vm.createContext(ctx);
-  for (const file of ['helpers.jsx', 'storage.jsx']) {
+  for (const file of ['helpers.jsx', 'storage.jsx', 'agent.jsx']) {
     const src = fs.readFileSync(path.join(web, file), 'utf8');
     vm.runInContext(babel.transformSync(src, { presets: [preset], filename: file }).code, ctx);
   }

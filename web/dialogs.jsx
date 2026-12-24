@@ -286,7 +286,9 @@ function DialogHeader({ eyebrow, title, onClose, id }) {
 }
 
 // --- Item editor (used for both edit and add) ---
-function ItemDialog({ open, mode, initial, onClose, onSubmit, recentTags = [] }) {
+// `play` ({ patch, done }) is set while an agent changes the item: the fields change one after
+// another, then done(true) is called, or done(false) if the user closes the dialog before that.
+function ItemDialog({ open, mode, initial, onClose, onSubmit, recentTags = [], play }) {
   const [title, setTitle] = useStateD(initial?.title || "");
   const [body, setBody] = useStateD(initial?.body || null);
   const [priority, setPriority] = useStateD(initial?.priority || "P2");
@@ -295,12 +297,30 @@ function ItemDialog({ open, mode, initial, onClose, onSubmit, recentTags = [] })
   const [tags, setTags] = useStateD(initial?.tags || []);
   const [tagInput, setTagInput] = useStateD("");
   const [reason, setReason] = useStateD(initial?.reason || "");
-  const [progress, setProgress] = useStateD(initial?.progress ?? 0);
+  const [progress, setProgress] = useStateD(snapProgress(initial?.progress ?? 0));
   const titleRef = useRefD(null);
 
   // The first render already has the right values and the focus: whoever types at once
   // would otherwise add to the previous item's text.
-  React.useLayoutEffect(() => { titleRef.current?.focus(); }, []);
+  React.useLayoutEffect(() => { if (!play) titleRef.current?.focus(); }, []);
+
+  useEffectD(() => {
+    if (!play) return;
+    const set = { title: setTitle, body: setBody, priority: setPriority, status: setStatus,
+      due: v => setDue(v || ""), tags: setTags, reason: v => setReason(v || ""), progress: setProgress };
+    let open = true;
+    (async () => {
+      await pause(250);
+      for (const [key, value] of Object.entries(play.patch)) {
+        if (!open) return;
+        set[key](value);
+        await pause(150);
+      }
+      await pause(350);
+      if (open) play.done(true);
+    })();
+    return () => { open = false; play.done(false); };
+  }, []);
 
   const addTag = (t) => {
     const v = t.trim().replace(/^#/, "");
@@ -312,7 +332,7 @@ function ItemDialog({ open, mode, initial, onClose, onSubmit, recentTags = [] })
 
   const submit = (e) => {
     e?.preventDefault();
-    if (!title.trim()) return;
+    if (play || !title.trim()) return;
     // Reconcile progress with status before submitting.
     let outProgress = snapProgress(progress);
     if (status === "done") outProgress = 100;
@@ -334,12 +354,12 @@ function ItemDialog({ open, mode, initial, onClose, onSubmit, recentTags = [] })
       <form onSubmit={submit}>
         <DialogHeader
           id="dlg-item-title"
-          eyebrow={mode === "view" ? "Archived item" : mode === "edit" ? "Edit item" : (mode === "add-child" ? "Add sub-item" : "New item")}
+          eyebrow={play ? "An agent is working" : mode === "view" ? "Archived item" : mode === "edit" ? "Edit item" : (mode === "add-child" ? "Add sub-item" : "New item")}
           title={mode === "view" ? "View details (read-only)" : mode === "edit" ? "Edit details" : "Create item"}
           onClose={onClose}
         />
 
-        <div className="dlg-body">
+        <div className="dlg-body" inert={play ? "" : undefined}>
           <div className="field">
             <label className="field-label">Title</label>
             <input
@@ -473,10 +493,10 @@ function ItemDialog({ open, mode, initial, onClose, onSubmit, recentTags = [] })
             </>
           ) : (
             <>
-              <span className="dlg-hint">⌘↩ to save · Esc to cancel</span>
+              <span className="dlg-hint">{play ? "Esc to stop the agent's change" : "⌘↩ to save · Esc to cancel"}</span>
               <div className="dlg-foot-actions">
                 <button type="button" className="btn-secondary" onClick={onClose}>Cancel</button>
-                <button type="submit" className="btn-primary" disabled={!title.trim()}>
+                <button type="submit" className="btn-primary" disabled={!!play || !title.trim()}>
                   {mode === "edit" ? "Save changes" : "Create item"}
                 </button>
               </div>
@@ -489,10 +509,10 @@ function ItemDialog({ open, mode, initial, onClose, onSubmit, recentTags = [] })
 }
 
 // --- Confirm dialog ---
-function ConfirmDialog({ open, title, message, detail, confirmLabel = "Confirm", danger = false, alternative, onCancel, onConfirm }) {
+function ConfirmDialog({ open, eyebrow = "Confirm", title, message, detail, confirmLabel = "Confirm", danger = false, alternative, onCancel, onConfirm }) {
   return (
     <Dialog open={open} onClose={onCancel} width={420} labelledBy="dlg-confirm-title">
-      <DialogHeader id="dlg-confirm-title" eyebrow="Confirm" title={title} onClose={onCancel}/>
+      <DialogHeader id="dlg-confirm-title" eyebrow={eyebrow} title={title} onClose={onCancel}/>
       <div className="dlg-body">
         <p className="dlg-msg">{message}</p>
         {detail && <div className="dlg-detail">{detail}</div>}

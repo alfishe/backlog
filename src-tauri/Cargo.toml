@@ -1,5 +1,5 @@
 [workspace]
-members = ["store"]
+members = ["agent", "store"]
 # Resolver 3 picks dependency versions that support rust-version.
 resolver = "3"
 
@@ -18,9 +18,11 @@ publish = false
 e2e = ["dep:tauri-plugin-wdio-webdriver"]
 
 [build-dependencies]
+cc = "1"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+agent-server = { path = "agent" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 store = { path = "store" }

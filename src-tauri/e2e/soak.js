@@ -114,6 +114,33 @@ async function cycle(app, n) {
   await saved();
 }
 
+// An agent works, too: it reads all the time, and changes and removes something of its own.
+async function agentCycle(app, n) {
+  await app.agent('view.set', { mode: n % 5 ? 'quiet' : 'visible' });
+  const { id } = await app.agent('items.add', { title: `Agent ${n}`, body: 'Some *details*', priority: 'P3', children: [{ title: 'Sub' }] });
+  await app.agent('items.edit', { ids: [id], status: 'in-progress', add_tags: ['agent'] });
+  await app.agent('view.show', { id });
+  const { archived } = await app.agent('archive.add', { ids: [id] });
+  const { restored } = await app.agent('archive.restore', { ids: [archived[0].id] });
+  await app.agent('items.delete', { ids: [restored[0].id] });
+  // Refused for some seconds after the person typed a search.
+  await until('filters', () => app.agent('view.set', { mode: 'quiet', clear_filters: true }));
+  await app.run(() => { document.querySelector('.content-scroll').scrollTop = 0; });
+}
+
+// Reads next to the person's work until `work` is done.
+async function whileReading(app, work) {
+  let working = true;
+  const done = work.finally(() => { working = false; });
+  const reading = (async () => {
+    while (working) {
+      for (const [method, args] of [['items.find', { query: 'soak' }], ['view.get'], ['app.info']]) await app.agent(method, args);
+      await sleep(200);
+    }
+  })();
+  await Promise.all([done, reading]);
+}
+
 (async () => {
   const data = generate({ items, shape: option('shape', 'nested') });
   // The first item tells which version of the file the app shows.
@@ -139,7 +166,11 @@ async function cycle(app, n) {
     for (let round = 0; Date.now() < end; round++) {
       const start = Date.now();
       let count = 0;
-      do { await cycle(app, ++cycles); count++; } while (Date.now() - start < ROUND);
+      do {
+        await whileReading(app, cycle(app, ++cycles));
+        await agentCycle(app, cycles);
+        count++;
+      } while (Date.now() - start < ROUND);
       const oneCycle = (Date.now() - start) / count;
 
       if (await entriesOf(app.read()) !== expected[round % 2]) throw new Error(`Round ${round}: backlog.md is not as expected`);

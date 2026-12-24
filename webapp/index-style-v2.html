@@ -437,6 +437,7 @@ input { font: inherit; color: inherit; }
 
 /* ---------- Tree rows ---------- */
 .tree {
+  position: relative;
   background: var(--paper);
   border: 1px solid var(--rule);
   border-radius: var(--radius-lg);
@@ -455,6 +456,7 @@ input { font: inherit; color: inherit; }
 .row:last-child { border-bottom: 0; }
 .row:hover { background: oklch(0.985 0.005 80 / 0.7); }
 .row.dimmed { opacity: 0.45; }
+.row.marked { box-shadow: inset 0 0 0 2px var(--accent); }
 .row.drop-target { box-shadow: inset 0 2px 0 var(--accent); background: var(--accent-soft); }
 
 .row.p0 { background: linear-gradient(90deg, var(--accent-soft) 0%, transparent 60%); }
@@ -675,7 +677,7 @@ input { font: inherit; color: inherit; }
 .admin-head { display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 24px; }
 .admin-head h2 { font-size: 26px; font-weight: 600; letter-spacing: -0.015em; margin: 0; }
 .admin-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
-.card { background: var(--paper); border: 1px solid var(--rule); border-radius: var(--radius-lg); padding: 18px 20px; box-shadow: var(--shadow-2); }
+.card { min-width: 0; background: var(--paper); border: 1px solid var(--rule); border-radius: var(--radius-lg); padding: 18px 20px; box-shadow: var(--shadow-2); }
 .card.span-2 { grid-column: span 2; }
 .card.span-3 { grid-column: span 3; }
 .card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; gap: 10px; }
@@ -1463,6 +1465,13 @@ input { font: inherit; color: inherit; }
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent);
           mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent);
 }
+
+/* Admin: agents */
+.agent-switch { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+.agent-switch input { accent-color: var(--accent); }
+.agent-error { color: var(--accent-deep); font-size: 12px; }
+.agent-command { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.agent-command code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; font-size: 11px; padding: 6px 8px; border-radius: 6px; background: var(--bg-2); }
 
 </style>
 </head>
@@ -2586,6 +2595,13 @@ const Icon = ({
       cy: "10",
       r: "2"
     })),
+    folder: /*#__PURE__*/React.createElement("path", {
+      d: "M3 15V5h5l2 2h7v8z",
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth: "1.5",
+      strokeLinejoin: "round"
+    }),
     archive: /*#__PURE__*/React.createElement("g", {
       fill: "none",
       stroke: "currentColor",
@@ -4001,6 +4017,50 @@ const TauriBackend = {
     return window.__TAURI__.event.listen('closing', async () => {
       this.finishClose(await save().catch(() => false));
     });
+  },
+  // `run(method, args)` carries out what an agent asks for. Resolves to how agents can connect.
+  async onAgentCall(run) {
+    await window.__TAURI__.event.listen('agent', async ({
+      payload: {
+        id,
+        method,
+        args
+      }
+    }) => {
+      let result = null,
+        error = null;
+      try {
+        result = JSON.stringify(await run(method, JSON.parse(args))) ?? null;
+      } catch (e) {
+        error = {
+          code: e.code ?? null,
+          message: e.message
+        };
+      }
+      this._call('agent_answer', {
+        id,
+        result,
+        error
+      }).catch(e => console.error(e));
+    });
+    return this._call('agent_ready');
+  },
+  setAgentAccess(enabled) {
+    return this._call('set_agent_access', {
+      enabled
+    });
+  },
+  pause(ms) {
+    return this._call('pause', {
+      ms
+    });
+  },
+  // For agents that listen for events.
+  agentEvent(name, data) {
+    return this._call('agent_event', {
+      name,
+      data: JSON.stringify(data)
+    });
   }
 };
 
@@ -5271,7 +5331,8 @@ const ItemRow = React.memo(function ItemRow({
   canMoveDown,
   dimmed,
   query,
-  dropTarget
+  dropTarget,
+  marked
 }) {
   const [statusOpen, setStatusOpen] = useState(false);
   const [priOpen, setPriOpen] = useState(false);
@@ -5312,7 +5373,7 @@ const ItemRow = React.memo(function ItemRow({
     }, item.title.slice(i, i + query.length)), item.title.slice(i + query.length));
   };
   return /*#__PURE__*/React.createElement("div", {
-    className: `row level-${depth} ${dimmed ? "dimmed" : ""} ${isP0 ? "p0" : ""} ${dropTarget ? "drop-target" : ""}`,
+    className: `row level-${depth} ${dimmed ? "dimmed" : ""} ${isP0 ? "p0" : ""} ${dropTarget ? "drop-target" : ""} ${marked ? "marked" : ""}`,
     "data-id": item.id,
     draggable: true,
     onDragStart: e => actions.dragStart(e, item),
@@ -5460,12 +5521,14 @@ const OVERSCAN = 12;
 
 // The visible rows of the tree. Only those on screen are in the DOM: the space of the
 // others is filled with empty blocks. This needs all rows to have the same height.
+// `shown` ({ ids, at }) marks these items and scrolls to the first.
 function BacklogTree({
   rows,
   setExpanded,
   onMutate,
   query,
-  statusStyle
+  statusStyle,
+  shown: target
 }) {
   const treeRef = useRef(null);
   const [rowHeight, setRowHeight] = useState(39);
@@ -5560,6 +5623,28 @@ function BacklogTree({
     };
   }, []);
 
+  // Scroll to the item to show. Its row can appear a moment later, when the filter has changed.
+  const doneRef = useRef(0);
+  React.useLayoutEffect(() => {
+    if (!target || doneRef.current === target.at || Date.now() - target.at > 1000) return;
+    const at = rows.findIndex(r => r.item.id === target.ids[0]);
+    if (at < 0) return;
+    doneRef.current = target.at;
+    const tree = treeRef.current;
+    const clip = tree.closest('.content-scroll').getBoundingClientRect();
+    const top = tree.getBoundingClientRect().top + at * rowHeight;
+    if (top >= Math.max(clip.top, 0) && top + rowHeight <= Math.min(clip.bottom, window.innerHeight)) return;
+    // The row may not be in the DOM, so scroll to something in its place.
+    const place = document.createElement('div');
+    place.style.cssText = `position:absolute;top:${at * rowHeight}px;height:${rowHeight}px;width:1px`;
+    tree.append(place);
+    place.scrollIntoView({
+      block: 'center'
+    });
+    place.remove();
+    updateRange();
+  }, [target, rows]);
+
   // Rows that must stay even when scrolled away: the one with the focus and its
   // neighbours, so that Tab continues from there, and the one being dragged, because
   // removing it would end the drag.
@@ -5595,6 +5680,7 @@ function BacklogTree({
       statusStyle: statusStyle,
       query: query,
       actions: actions,
+      marked: !!target?.ids.includes(item.id),
       dropTarget: dropTargetId === item.id && draggedId !== item.id
     })));
   }
@@ -6155,13 +6241,16 @@ function DialogHeader({
 }
 
 // --- Item editor (used for both edit and add) ---
+// `play` ({ patch, done }) is set while an agent changes the item: the fields change one after
+// another, then done(true) is called, or done(false) if the user closes the dialog before that.
 function ItemDialog({
   open,
   mode,
   initial,
   onClose,
   onSubmit,
-  recentTags = []
+  recentTags = [],
+  play
 }) {
   const [title, setTitle] = useStateD(initial?.title || "");
   const [body, setBody] = useStateD(initial?.body || null);
@@ -6171,13 +6260,41 @@ function ItemDialog({
   const [tags, setTags] = useStateD(initial?.tags || []);
   const [tagInput, setTagInput] = useStateD("");
   const [reason, setReason] = useStateD(initial?.reason || "");
-  const [progress, setProgress] = useStateD(initial?.progress ?? 0);
+  const [progress, setProgress] = useStateD(snapProgress(initial?.progress ?? 0));
   const titleRef = useRefD(null);
 
   // The first render already has the right values and the focus: whoever types at once
   // would otherwise add to the previous item's text.
   React.useLayoutEffect(() => {
-    titleRef.current?.focus();
+    if (!play) titleRef.current?.focus();
+  }, []);
+  useEffectD(() => {
+    if (!play) return;
+    const set = {
+      title: setTitle,
+      body: setBody,
+      priority: setPriority,
+      status: setStatus,
+      due: v => setDue(v || ""),
+      tags: setTags,
+      reason: v => setReason(v || ""),
+      progress: setProgress
+    };
+    let open = true;
+    (async () => {
+      await pause(250);
+      for (const [key, value] of Object.entries(play.patch)) {
+        if (!open) return;
+        set[key](value);
+        await pause(150);
+      }
+      await pause(350);
+      if (open) play.done(true);
+    })();
+    return () => {
+      open = false;
+      play.done(false);
+    };
   }, []);
   const addTag = t => {
     const v = t.trim().replace(/^#/, "");
@@ -6188,7 +6305,7 @@ function ItemDialog({
   const removeTag = t => setTags(tags.filter(x => x !== t));
   const submit = e => {
     e?.preventDefault();
-    if (!title.trim()) return;
+    if (play || !title.trim()) return;
     // Reconcile progress with status before submitting.
     let outProgress = snapProgress(progress);
     if (status === "done") outProgress = 100;
@@ -6213,11 +6330,12 @@ function ItemDialog({
     onSubmit: submit
   }, /*#__PURE__*/React.createElement(DialogHeader, {
     id: "dlg-item-title",
-    eyebrow: mode === "view" ? "Archived item" : mode === "edit" ? "Edit item" : mode === "add-child" ? "Add sub-item" : "New item",
+    eyebrow: play ? "An agent is working" : mode === "view" ? "Archived item" : mode === "edit" ? "Edit item" : mode === "add-child" ? "Add sub-item" : "New item",
     title: mode === "view" ? "View details (read-only)" : mode === "edit" ? "Edit details" : "Create item",
     onClose: onClose
   }), /*#__PURE__*/React.createElement("div", {
-    className: "dlg-body"
+    className: "dlg-body",
+    inert: play ? "" : undefined
   }, /*#__PURE__*/React.createElement("div", {
     className: "field"
   }, /*#__PURE__*/React.createElement("label", {
@@ -6353,7 +6471,7 @@ function ItemDialog({
     onClick: onClose
   }, "Close"))) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("span", {
     className: "dlg-hint"
-  }, "\u2318\u21A9 to save \xB7 Esc to cancel"), /*#__PURE__*/React.createElement("div", {
+  }, play ? "Esc to stop the agent's change" : "⌘↩ to save · Esc to cancel"), /*#__PURE__*/React.createElement("div", {
     className: "dlg-foot-actions"
   }, /*#__PURE__*/React.createElement("button", {
     type: "button",
@@ -6362,13 +6480,14 @@ function ItemDialog({
   }, "Cancel"), /*#__PURE__*/React.createElement("button", {
     type: "submit",
     className: "btn-primary",
-    disabled: !title.trim()
+    disabled: !!play || !title.trim()
   }, mode === "edit" ? "Save changes" : "Create item"))))));
 }
 
 // --- Confirm dialog ---
 function ConfirmDialog({
   open,
+  eyebrow = "Confirm",
   title,
   message,
   detail,
@@ -6385,7 +6504,7 @@ function ConfirmDialog({
     labelledBy: "dlg-confirm-title"
   }, /*#__PURE__*/React.createElement(DialogHeader, {
     id: "dlg-confirm-title",
-    eyebrow: "Confirm",
+    eyebrow: eyebrow,
     title: title,
     onClose: onCancel
   }), /*#__PURE__*/React.createElement("div", {
@@ -6555,6 +6674,780 @@ window.Dialog = Dialog;
 window.ItemDialog = ItemDialog;
 window.ConfirmDialog = ConfirmDialog;
 window.RichTextEditor = RichTextEditor;
+</script>
+  <script>
+// What agents can do in the desktop app: the methods of src-tauri/agent/methods.json.
+// The change to the data is the same in both modes. "visible" only plays it on screen first.
+
+const MAX_LEVELS = 4;
+// Time to look. Nobody does while the window is hidden. The page's own timers can stand still
+// for half a minute when the system thinks nobody looks, so the app does the waiting.
+const pause = ms => document.hidden ? tick() : Storage.backend.pause(ms);
+const tick = () => new Promise(done => {
+  const {
+    port1,
+    port2
+  } = new MessageChannel();
+  port1.onmessage = () => {
+    port1.close();
+    done();
+  };
+  port2.postMessage(null);
+});
+const agentError = (code, message) => Object.assign(new Error(message), {
+  code
+});
+const invalid = message => agentError('invalid_argument', message);
+
+// ---- Changes to the data. No screen here, so these are easy to test. ----
+
+const ITEM_FIELDS = ['title', 'body', 'priority', 'status', 'due', 'tags', 'reason', 'progress'];
+
+// Check the fields of one item and bring them into the form the app uses.
+function readFields(args) {
+  const out = {};
+  for (const key of ITEM_FIELDS) if (args[key] !== undefined) out[key] = args[key];
+  const oneLine = key => {
+    if (typeof out[key] !== 'string') throw invalid(`${key} must be text`);
+    out[key] = out[key].trim();
+    if (/[\r\n]/.test(out[key])) throw invalid(`${key} must be one line; put the rest into body`);
+  };
+  if ('title' in out) {
+    oneLine('title');
+    if (!out.title) throw invalid('title must not be empty');
+    // The file format would read these as something else.
+    if (/^\[P\d\]/.test(out.title) || /\*\([^)]*\)\*$/.test(out.title)) {
+      throw invalid('title must not start with a priority like [P1] or end with *(...)*; use the fields');
+    }
+  }
+  if ('body' in out) {
+    if (typeof out.body !== 'string') throw invalid('body must be text');
+    out.body = out.body.replace(/\r\n?/g, '\n').trimEnd() || null;
+  }
+  if ('reason' in out) {
+    oneLine('reason');
+    out.reason = out.reason || null;
+  }
+  if ('priority' in out && !PRIORITIES.includes(out.priority)) throw invalid(`priority must be one of ${PRIORITIES.join(', ')}`);
+  if ('status' in out && !STATUS_BY_KEY[out.status]) throw invalid(`status must be one of ${STATUS_ORDER.join(', ')}`);
+  if ('due' in out) {
+    if (out.due && !(/^\d{4}-\d\d-\d\d$/.test(out.due) && parseDate(out.due).toJSON()?.startsWith(out.due))) {
+      throw invalid('due must be a date like 2027-01-31');
+    }
+    out.due = out.due || null;
+  }
+  if ('tags' in out) out.tags = readTags(out.tags);
+  if ('progress' in out) {
+    if (!(out.progress >= 0 && out.progress <= 100)) throw invalid('progress must be 0 to 100');
+    out.progress = snapProgress(out.progress);
+  }
+  return out;
+}
+function readTags(tags) {
+  if (!Array.isArray(tags)) throw invalid('tags must be a list');
+  return [...new Set(tags.map(t => {
+    const tag = String(t).trim().replace(/^#/, '');
+    if (!/^[^\s,()]+$/.test(tag)) throw invalid(`tag "${t}" must be one word without commas or brackets`);
+    return tag;
+  }))];
+}
+
+// The item after a change, with the same rules as in the item dialog and the status menu.
+function changedItem(old, patch) {
+  const next = {
+    ...old,
+    ...patch
+  };
+  if (next.status !== 'blocked') next.reason = null;
+  if (next.status === 'done') next.progress = 100;else if (old.status === 'done' && patch.progress === undefined && (old.progress ?? 0) >= 100) next.progress = 75;
+  return next;
+}
+
+// A new item with everything below it. Throws if the tree would get too deep.
+function newItem(args, siblings, parentId, level) {
+  if (typeof args !== 'object' || args === null) throw invalid('each child must be an object with a title');
+  if (level > MAX_LEVELS) throw invalid(`items can be ${MAX_LEVELS} levels deep`);
+  const unknown = Object.keys(args).find(k => ![...ITEM_FIELDS, 'children', 'parent'].includes(k));
+  if (unknown) throw invalid(`unknown field ${unknown}; known: ${ITEM_FIELDS.join(', ')}, children`);
+  if (args.title === undefined) throw invalid('every item needs a title');
+  const node = changedItem({
+    status: 'open',
+    priority: 'P2',
+    due: null,
+    reason: null,
+    tags: [],
+    progress: 0,
+    body: null,
+    level,
+    collapsed: false
+  }, readFields(args));
+  node.id = newItemId(siblings, node.title, parentId || undefined);
+  if (args.children !== undefined && !Array.isArray(args.children)) throw invalid('children must be a list');
+  node.children = [];
+  for (const child of args.children || []) node.children.push(newItem(child, node.children, node.id, level + 1));
+  return node;
+}
+function depthOf(item) {
+  return 1 + Math.max(0, ...(item.children || []).map(depthOf));
+}
+
+// Parents of an item from the top, without the item. null if there is no such item.
+function parentsOf(items, id) {
+  for (const it of items) {
+    if (it.id === id) return [];
+    const below = it.children?.length ? parentsOf(it.children, id) : null;
+    if (below) return [it, ...below];
+  }
+  return null;
+}
+
+// Move an item with everything below it. Its ID depends on the parent, so it can change.
+// Returns the new entries, the moved item, and the new IDs by the old ones.
+function placeItem(entries, id, {
+  parent,
+  before,
+  after
+}) {
+  const item = findItem(entries, id);
+  if (before && after) throw invalid('give before or after, not both');
+  const sibling = before || after;
+  if (parent === undefined && !sibling) throw invalid('give parent, before or after');
+  if (sibling === id) throw invalid('an item cannot be next to itself');
+  const parents = sibling ? parentsOf(entries, sibling) : null;
+  if (sibling && !parents) throw notFound(sibling);
+  const parentId = sibling ? parents[parents.length - 1]?.id || '' : parent;
+  if (parent !== undefined && parent !== parentId) throw invalid('before and after must be below that parent');
+  const above = parentId ? parentsOf(entries, parentId) : [];
+  if (!above) throw notFound(parentId);
+  if (parentId === id || above.some(p => p.id === id)) throw invalid('an item cannot be below itself');
+  const level = parentId ? above.length + 2 : 1;
+  if (level - 1 + depthOf(item) > MAX_LEVELS) throw invalid(`items can be ${MAX_LEVELS} levels deep`);
+  const rest = removeItem(entries, id);
+  const siblings = parentId ? findItem(rest, parentId).children || [] : rest;
+  const ids = {};
+  const copy = (it, itemId, itemLevel) => {
+    ids[it.id] = itemId;
+    const children = [];
+    for (const child of it.children || []) children.push(copy(child, newItemId(children, child.title, itemId), itemLevel + 1));
+    return {
+      ...it,
+      id: itemId,
+      level: itemLevel,
+      children
+    };
+  };
+  const moved = copy(item, newItemId(siblings, item.title, parentId || undefined), level);
+  const at = sibling ? siblings.findIndex(it => it.id === sibling) + (after ? 1 : 0) : siblings.length;
+  const list = [...siblings.slice(0, at), moved, ...siblings.slice(at)];
+  return {
+    entries: parentId ? editItem(rest, parentId, p => ({
+      ...p,
+      children: list
+    })) : list,
+    moved,
+    ids
+  };
+}
+const notFound = id => agentError('not_found', `no item ${id}; IDs change when an item is renamed or moved, look it up with items.find`);
+
+// Selected items that are not below another selected one: those go along anyway.
+function topmost(entries, ids) {
+  const wanted = new Set(ids);
+  const out = [];
+  (function pick(list) {
+    for (const it of list) wanted.has(it.id) ? out.push(it) : pick(it.children || []);
+  })(entries);
+  return out;
+}
+
+// ---- Answers ----
+
+// Only what is set, to keep answers short.
+function brief(it, path = []) {
+  const out = {
+    id: it.id,
+    title: it.title,
+    status: it.status,
+    priority: it.priority
+  };
+  if (path.length) out.path = path;
+  if (it.due) out.due = it.due;
+  if (it.tags?.length) out.tags = it.tags;
+  if (it.reason) out.reason = it.reason;
+  if (it.progress > 0 && it.status !== 'done') out.progress = it.progress;
+  if (it.body) out.has_body = true;
+  if (it.children?.length) out.children = it.children.length;
+  return out;
+}
+function toFilters(args) {
+  const filters = {};
+  if (args.query !== undefined) filters.text = args.query;
+  if (args.status !== undefined) filters.statuses = args.status;
+  if (args.priority !== undefined) filters.priorities = args.priority;
+  if (args.tags !== undefined) filters.tags = args.tags;
+  if (args.due !== undefined) filters.dueRange = args.due;
+  return filters;
+}
+const NO_FILTERS = {
+  statuses: [],
+  priorities: [],
+  tags: [],
+  dueRange: null,
+  scope: 'all',
+  text: ''
+};
+function findItems(entries, args, byPriority) {
+  const root = args.parent ? findItem(entries, args.parent) : null;
+  if (args.parent && !root) throw notFound(args.parent);
+  const start = root ? [...parentsOf(entries, root.id), root].map(p => p.title) : [];
+  const list = root ? root.children || [] : entries;
+  const found = matchItems(list, toFilters(args));
+  const offset = args.offset ?? 0,
+    limit = args.limit ?? 50;
+  const items = [];
+  let total = 0;
+  (function walk(items_, path) {
+    for (const it of byPriority ? sortByPriority(items_) : items_) {
+      if (found && !found.has(it)) continue;
+      if (!found || found.get(it)) {
+        if (total >= offset && items.length < limit) items.push(brief(it, path));
+        total++;
+      }
+      if (it.children?.length) walk(it.children, [...path, it.title]);
+    }
+  })(list, start);
+  return {
+    total,
+    items
+  };
+}
+
+// ---- The methods ----
+// `app()` gives the current state and actions of the App component.
+function agentMethods(app) {
+  const visible = () => app().tweaks.agent_mode !== 'quiet';
+  const entries = () => app().data().entries;
+  const need = id => findItem(entries(), id) || (() => {
+    throw notFound(id);
+  })();
+  const pathOf = id => (parentsOf(entries(), id) || []).map(p => p.title);
+  const answer = id => {
+    const it = findItem(entries(), id);
+    return it ? brief(it, pathOf(id)) : {
+      id
+    };
+  };
+
+  // Changes wait for the user where both would work on the same thing.
+  // `ids` are the items the call changes, `below` tells whether that includes everything below them.
+  const mayChange = (ids = [], below = false) => {
+    const {
+      dialog,
+      question,
+      conflict
+    } = app().open;
+    if (conflict) throw agentError('busy', 'backlog.md was changed by another program, and the user has to choose a version first');
+    if (visible() && (dialog || question)) {
+      throw agentError('busy', 'the user has a dialog open; try again later, or use view.set {"mode":"quiet"}');
+    }
+    const edited = dialog?.itemId;
+    if (edited && (ids.includes(edited) || below && (parentsOf(entries(), edited) || []).some(p => ids.includes(p.id)))) {
+      throw agentError('busy', 'the user is editing this item');
+    }
+  };
+  const saved = async () => {
+    const error = await app().saveAll();
+    if (!error) return;
+    if (error.code === 'conflict') {
+      throw agentError('busy', 'Not saved yet: backlog.md was changed by another program, and the user has to choose a version');
+    }
+    throw agentError('internal', `The change is on screen but could not be saved: ${error.message}`);
+  };
+
+  // The list can follow a moment after the filters.
+  const settled = async () => {
+    do await tick(); while (!app().settled);
+  };
+  const show = async ids => {
+    if (visible()) {
+      app().show(ids);
+      await pause(350);
+    }
+  };
+
+  // Play the change in the item dialog. The user can stop it by closing the dialog.
+  const play = async (dialog, patch) => {
+    mayChange();
+    if (!(await app().playDialog(dialog, patch))) throw agentError('busy', 'the user closed the dialog, so nothing was changed');
+  };
+  return {
+    'items.find': args => findItems(entries(), args, app().tweaks.sort_mode === 'priority'),
+    'items.get': ({
+      id
+    }) => {
+      const it = need(id);
+      const tree = list => list.map(c => ({
+        ...brief(c),
+        ...(c.children?.length && {
+          children: tree(c.children)
+        })
+      }));
+      const {
+        has_body,
+        ...rest
+      } = brief(it, pathOf(id));
+      return {
+        ...rest,
+        body: it.body || '',
+        children: tree(it.children || []),
+        history: app().data().history.filter(h => h.itemId === id).slice(0, 20).map(({
+          timestamp,
+          action,
+          details
+        }) => ({
+          timestamp,
+          action,
+          details
+        }))
+      };
+    },
+    'items.add': async args => {
+      mayChange();
+      const build = () => {
+        const parent = args.parent ? need(args.parent) : null;
+        const siblings = parent ? parent.children || [] : entries();
+        const level = parent ? parentsOf(entries(), parent.id).length + 2 : 1;
+        return {
+          parent,
+          siblings,
+          node: newItem(args, siblings, parent?.id, level)
+        };
+      };
+      const plan = build(); // report mistakes before anything moves on screen
+      if (visible()) {
+        if (plan.parent) await show([plan.parent.id]);
+        await play({
+          mode: plan.parent ? 'add-child' : 'add',
+          initial: null
+        }, readFields(args));
+      }
+      const {
+        parent,
+        siblings,
+        node
+      } = build(); // the user may have changed something meanwhile
+      app().edit(items => parent ? editItem(items, parent.id, old => ({
+        ...old,
+        children: [...siblings, node]
+      })) : [...items, node], [{
+        itemId: node.id,
+        action: 'item_created',
+        details: node.title
+      }], 'Added by an agent');
+      if (visible()) app().show([node.id]);
+      await saved();
+      return answer(node.id);
+    },
+    'items.edit': async ({
+      ids,
+      add_tags,
+      remove_tags,
+      ...args
+    }) => {
+      mayChange(ids);
+      ids = [...new Set(ids)];
+      if (args.title !== undefined && ids.length > 1) throw invalid('title can only be changed for one item at a time');
+      const patch = readFields(args);
+      const add = readTags(add_tags || []),
+        remove = readTags(remove_tags || []);
+      if (!Object.keys(patch).length && !add.length && !remove.length) throw invalid('give at least one field to change');
+      const patchFor = it => !add.length && !remove.length ? patch : {
+        ...patch,
+        tags: [...new Set([...(patch.tags || it.tags || []), ...add])].filter(t => !remove.includes(t))
+      };
+      ids.forEach(need);
+      if (visible()) {
+        await show(ids);
+        if (ids.length === 1) {
+          const it = need(ids[0]);
+          await play({
+            mode: 'edit',
+            itemId: it.id,
+            initial: it
+          }, patchFor(it));
+        }
+      }
+      const log = [];
+      let next = entries();
+      for (const id of ids) {
+        const old = need(id);
+        const item = changedItem(old, patchFor(old));
+        if (old.status !== item.status) log.push({
+          itemId: id,
+          action: 'status_changed',
+          details: `${old.status} → ${item.status}`
+        });
+        if (old.priority !== item.priority) log.push({
+          itemId: id,
+          action: 'priority_changed',
+          details: `${old.priority} → ${item.priority}`
+        });
+        next = editItem(next, id, () => item);
+      }
+      app().edit(() => next, log, 'Changed by an agent');
+      if (visible()) app().show(ids);
+      await saved();
+      return {
+        items: ids.map(answer)
+      };
+    },
+    'items.move': async ({
+      id,
+      ...to
+    }) => {
+      mayChange([id], true);
+      need(id);
+      placeItem(entries(), id, to); // report mistakes before anything moves on screen
+      await show([id]);
+      need(id);
+      const {
+        entries: next,
+        moved,
+        ids
+      } = placeItem(entries(), id, to);
+      app().edit(() => next, [{
+        itemId: moved.id,
+        action: 'item_moved',
+        details: 'moved by an agent'
+      }], 'Moved by an agent');
+      app().renameExpanded(ids);
+      if (visible()) app().show([moved.id]);
+      await saved();
+      return answer(moved.id);
+    },
+    'items.delete': async ({
+      ids
+    }) => {
+      mayChange(ids, true);
+      ids.forEach(need);
+      if (visible()) {
+        await show(ids);
+        mayChange();
+        if (!(await app().playQuestion(topmost(entries(), ids)))) throw agentError('busy', 'the user cancelled, so nothing was deleted');
+      }
+      const items = topmost(entries(), ids);
+      app().edit(all => items.reduce((list, it) => removeItem(list, it.id), all), items.map(it => ({
+        itemId: it.id,
+        action: 'item_deleted',
+        details: `final: ${it.status}`
+      })), 'Deleted by an agent');
+      await saved();
+      return {
+        deleted: items.map(it => ({
+          id: it.id,
+          title: it.title
+        }))
+      };
+    },
+    'archive.find': async ({
+      query,
+      limit = 50
+    }) => {
+      const archive = await app().loadArchive();
+      const items = [];
+      let total = 0;
+      walkTree(archive, (it, depth) => {
+        if (query && !searchText(it).includes(query.trim().toLowerCase())) return;
+        if (++total <= limit) items.push({
+          ...brief(it),
+          archived: it.archived,
+          ...(depth && {
+            inside_archived_item: true
+          })
+        });
+      });
+      return {
+        total,
+        items
+      };
+    },
+    'archive.add': async ({
+      ids
+    }) => {
+      mayChange(ids, true);
+      ids.forEach(need);
+      await show(ids);
+      const plan = await app().archive(ids);
+      if (!plan) throw notFound(ids[0]); // the user was faster
+      return {
+        archived: plan.archive.slice(-plan.moved.length).map(it => ({
+          id: it.id,
+          title: it.title
+        }))
+      };
+    },
+    'archive.restore': async ({
+      ids
+    }) => {
+      mayChange();
+      const archive = await app().loadArchive();
+      for (const id of ids) {
+        if (!archive.some(it => it.id === id)) throw agentError('not_found', `no item ${id} at the top level of the archive; look it up with archive.find`);
+      }
+      const plan = await app().restore(ids);
+      if (!plan) throw agentError('not_found', 'the items are no longer in the archive');
+      const {
+        restored,
+        orphans
+      } = plan;
+      const now = restored.map(it => it.id);
+      if (visible()) app().show(now);
+      return {
+        restored: now.map(answer),
+        ...(orphans.length && {
+          note: `${orphans.length} went to the top level, because the old parent is gone`
+        })
+      };
+    },
+    'view.get': () => {
+      const {
+        view,
+        filters,
+        tweaks,
+        open,
+        rows
+      } = app();
+      const list = document.querySelector('.content-scroll')?.getBoundingClientRect();
+      const onScreen = !list ? [] : [...document.querySelectorAll('.content-scroll .row[data-id]')].filter(row => {
+        const box = row.getBoundingClientRect();
+        return box.bottom > list.top && box.top < Math.min(list.bottom, window.innerHeight);
+      }).map(row => row.dataset.id);
+      const byId = new Map(rows.map(r => [r.item.id, r]));
+      return {
+        page: view,
+        mode: tweaks.agent_mode,
+        sort: tweaks.sort_mode,
+        theme: tweaks.theme,
+        filters: {
+          query: filters.text,
+          status: filters.statuses,
+          priority: filters.priorities,
+          tags: filters.tags,
+          due: filters.dueRange
+        },
+        dialog: open.dialog ? {
+          kind: open.dialog.mode,
+          id: open.dialog.itemId
+        } : open.question ? {
+          kind: 'question'
+        } : null,
+        rows: rows.length,
+        on_screen: onScreen.map(id => byId.get(id)).filter(Boolean).map(r => ({
+          id: r.item.id,
+          title: r.item.title,
+          status: r.item.status,
+          level: r.depth + 1,
+          ...(r.hasChildren && {
+            expanded: r.expanded
+          })
+        }))
+      };
+    },
+    'view.set': async args => {
+      const filters = toFilters(args);
+      if ((Object.keys(filters).length || args.clear_filters) && app().typing()) {
+        throw agentError('busy', 'the user is typing a search');
+      }
+      const all = list => list?.includes('all');
+      const change = {};
+      if (all(args.expand) || all(args.collapse)) {
+        walkTree(entries(), it => {
+          if (it.children?.length) change[it.id] = !!all(args.expand);
+        });
+      }
+      for (const [list, open] of [[args.expand, true], [args.collapse, false]]) {
+        for (const id of list || []) if (id !== 'all') {
+          need(id);
+          change[id] = open;
+        }
+      }
+      app().set({
+        page: args.page,
+        theme: args.theme,
+        sort: args.sort,
+        mode: args.mode,
+        expanded: change,
+        filters: args.clear_filters ? {
+          ...NO_FILTERS,
+          ...filters
+        } : Object.keys(filters).length ? filters : undefined
+      });
+      await settled();
+      const {
+        on_screen,
+        ...now
+      } = agentMethods(app)['view.get']();
+      return now;
+    },
+    'view.show': async ({
+      id
+    }) => {
+      need(id);
+      if (app().open.dialog || app().open.question) throw agentError('busy', 'the user has a dialog open');
+      app().show([id], {
+        always: true
+      });
+      await settled();
+      return answer(id);
+    },
+    'history.list': ({
+      id,
+      limit = 50
+    }) => {
+      const rows = app().data().history.filter(h => !id || h.itemId === id);
+      return {
+        total: rows.length,
+        rows: rows.slice(0, limit).map(({
+          timestamp,
+          itemId,
+          action,
+          details
+        }) => ({
+          timestamp,
+          id: itemId,
+          action,
+          details
+        }))
+      };
+    },
+    'backups.list': async ({
+      limit = 20
+    }) => {
+      const list = await app().listBackups();
+      return {
+        total: list.length,
+        backups: list.slice(0, limit)
+      };
+    },
+    'backups.restore': async ({
+      name
+    }) => {
+      mayChange();
+      const list = await app().listBackups();
+      if (!list.some(b => b.name === name)) throw agentError('not_found', `no backup ${name}; backups.list has the names`);
+      await saved(); // unsaved edits would be missing in the backup of the current version
+      await app().restoreBackup(name);
+      return {
+        restored: name,
+        items: countAll(entries())
+      };
+    },
+    'app.info': () => {
+      const {
+        saveState,
+        dirty
+      } = app();
+      return {
+        file: app().data().health.masterPath,
+        items: countAll(entries()),
+        by_status: countByStatus(entries()),
+        tags: allTags(entries()).slice(0, 50),
+        unsaved_changes: dirty(),
+        last_saved: saveState.lastSaved
+      };
+    }
+  };
+}
+
+// Runs calls one after another. `app()` as above.
+function createAgent(app) {
+  const methods = agentMethods(app);
+  let queue = Promise.resolve();
+  return (method, args) => {
+    const run = queue.then(async () => {
+      if (!methods[method]) throw agentError('not_found', `no method ${method}`);
+      const problem = app().notReady();
+      if (problem) throw agentError('busy', problem);
+      return methods[method](args);
+    });
+    queue = run.catch(() => {});
+    return run;
+  };
+}
+
+// ---- Admin page ----
+
+function AgentCard({
+  access,
+  setAccess,
+  mode,
+  setMode,
+  showToast
+}) {
+  if (!access) return null;
+  const turn = async enabled => {
+    try {
+      setAccess(await Storage.backend.setAgentAccess(enabled));
+    } catch (e) {
+      showToast(e.message, 'err');
+    }
+  };
+  const commands = access.enabled && access.url ? [`claude mcp add --scope user --transport http backlog ${access.url}`, access.bridge && `claude mcp add --scope user backlog -- "${access.bridge}"`].filter(Boolean) : [];
+  const copy = async text => {
+    await ClipboardUtils.copyMarkdown(text);
+    showToast('Copied');
+  };
+  return /*#__PURE__*/React.createElement("section", {
+    className: "card"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "card-head"
+  }, /*#__PURE__*/React.createElement("h3", null, "Agents")), /*#__PURE__*/React.createElement("label", {
+    className: "agent-switch"
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "checkbox",
+    checked: access.enabled,
+    onChange: e => turn(e.target.checked)
+  }), /*#__PURE__*/React.createElement("span", null, "Let agents on this computer control the app")), access.error && /*#__PURE__*/React.createElement("p", {
+    className: "agent-error"
+  }, "Not available: ", access.error), commands.length > 0 && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+    className: "seg",
+    style: {
+      margin: '10px 0'
+    }
+  }, /*#__PURE__*/React.createElement("button", {
+    className: `seg-btn ${mode !== 'quiet' ? 'active' : ''}`,
+    onClick: () => setMode('visible')
+  }, "Show each change"), /*#__PURE__*/React.createElement("button", {
+    className: `seg-btn ${mode === 'quiet' ? 'active' : ''}`,
+    onClick: () => setMode('quiet')
+  }, "Only the result")), /*#__PURE__*/React.createElement("p", {
+    className: "muted small"
+  }, "MCP address: ", /*#__PURE__*/React.createElement("code", {
+    className: "mono"
+  }, access.url), ". For Claude Code, one of:"), commands.map(c => /*#__PURE__*/React.createElement("div", {
+    key: c,
+    className: "agent-command"
+  }, /*#__PURE__*/React.createElement("code", {
+    className: "mono"
+  }, c), /*#__PURE__*/React.createElement("button", {
+    className: "icon-btn",
+    onClick: () => copy(c),
+    "aria-label": "Copy command"
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "copy",
+    size: 13
+  }))))));
+}
+Object.assign(window, {
+  createAgent,
+  agentMethods,
+  AgentCard,
+  NO_FILTERS,
+  changedItem,
+  newItem,
+  placeItem,
+  findItems
+});
 </script>
   <script>
 function _extends() { return _extends = Object.assign ? Object.assign.bind() : function (n) { for (var e = 1; e < arguments.length; e++) { var t = arguments[e]; for (var r in t) ({}).hasOwnProperty.call(t, r) && (n[r] = t[r]); } return n; }, _extends.apply(null, arguments); }
@@ -7237,6 +8130,7 @@ function AppearanceCard({
   }, opt.hint))))));
 }
 function AdminPage({
+  agents,
   data,
   onClose,
   history,
@@ -7357,7 +8251,7 @@ function AdminPage({
   }), /*#__PURE__*/React.createElement(AppearanceCard, {
     tweaks: tweaks,
     setTweak: setTweak
-  }), /*#__PURE__*/React.createElement("section", {
+  }), agents, /*#__PURE__*/React.createElement("section", {
     className: "card"
   }, /*#__PURE__*/React.createElement("div", {
     className: "card-head"
@@ -7728,6 +8622,9 @@ function App() {
     entries: [],
     history: []
   });
+  const [agentAccess, setAgentAccess] = useStateMain(null); // only in the desktop app
+  const [shown, setShown] = useStateMain(null); // items an agent points at: { ids, at }
+
   const TWEAK_DEFAULTS = {
     accent_hue: 35,
     density: 'comfortable',
@@ -7735,7 +8632,8 @@ function App() {
     paper_texture: true,
     status_style: 'color',
     sort_mode: 'priority',
-    theme: 'system'
+    theme: 'system',
+    agent_mode: 'visible'
   };
   const [tweaks, setTweak] = useTweaks({
     ...TWEAK_DEFAULTS,
@@ -7750,6 +8648,8 @@ function App() {
   const saveRequestRef = useRefMain({}); // label and options of the last triggerSave
   const editSeqRef = useRefMain(0); // tells whether edits arrived during a save
   const writingRef = useRefMain(Promise.resolve());
+  const searchedAtRef = useRefMain(0); // when the user last typed in the search field
+  const agentAppRef = useRefMain(null);
 
   // The ref changes at once, not after rendering: closing the app can save right away.
   const setData = next => {
@@ -7785,6 +8685,8 @@ function App() {
         const mode = await Storage.detect();
         setStorageMode(mode);
         await Storage.backend?.onClosing?.(handleClosing);
+        // The app works without agents, too.
+        Storage.backend?.onAgentCall?.(createAgent(() => agentAppRef.current)).then(setAgentAccess, e => console.error(e));
         if (mode === 'local') {
           setIsLoading(false);
           return;
@@ -7983,11 +8885,17 @@ function App() {
     }
   });
 
-  // The desktop window is about to close. Resolves to true if nothing would be lost.
-  const handleClosing = async () => {
+  // Resolves to the error, or to null if everything is saved.
+  const saveAll = async () => {
     await writingRef.current;
     let error = null;
     while (isDirtyRef.current && !error) error = await saveNow();
+    return error;
+  };
+
+  // The desktop window is about to close. Resolves to true if nothing would be lost.
+  const handleClosing = async () => {
+    const error = await saveAll();
     if (error && error.code !== 'conflict') {
       setConfirm({
         title: 'Your last changes are not saved',
@@ -8044,6 +8952,7 @@ function App() {
 
   // The file changed on disk while there are unsaved edits: the user picks a version.
   const askConflict = () => setConfirm({
+    conflict: true,
     title: 'backlog.md changed on disk',
     message: 'Another program changed the file, and you have unsaved edits here. Which version do you want to keep?',
     detail: /*#__PURE__*/React.createElement("span", {
@@ -8274,6 +9183,12 @@ function App() {
   }, []);
 
   // ---- Restore from backup ----
+  const restoreBackup = async name => {
+    cancelSave();
+    const result = await Storage.restoreBackup(name);
+    if (!result.ok) throw new Error(result.error || 'Restore failed');
+    await loadBacklog();
+  };
   const handleRestore = b => {
     setConfirm({
       title: 'Restore this backup?',
@@ -8298,10 +9213,7 @@ function App() {
         setConfirm(null);
         try {
           if (Storage.mode !== 'local') {
-            cancelSave();
-            const result = await Storage.restoreBackup(b.name);
-            if (!result.ok) throw new Error(result.error || 'Restore failed');
-            await loadBacklog();
+            await restoreBackup(b.name);
           }
           showToast(`Restored from ${b.name.slice(0, 28)}…`);
         } catch (e) {
@@ -8330,17 +9242,21 @@ function App() {
   };
 
   // ---- Archive functions ----
+  const readArchive = async () => {
+    const {
+      entries,
+      history
+    } = await Storage.openArchive();
+    setArchiveData({
+      entries,
+      history
+    });
+    return entries;
+  };
   const loadArchive = async () => {
     if (Storage.mode === 'local') return;
     try {
-      const {
-        entries,
-        history
-      } = await Storage.openArchive();
-      setArchiveData({
-        entries,
-        history
-      });
+      await readArchive();
     } catch (e) {
       showToast('Archive not loaded: ' + e.message, 'err');
     }
@@ -8353,6 +9269,7 @@ function App() {
 
   // Archive or restore. Both files are read again first, so that nothing is written
   // over a file that could not be read or that changed on disk.
+  // Resolves to the plan, or to null if there was nothing to move. Throws after telling the user.
   const moveItems = (makePlan, write, action, details) => oneAtATime(async () => {
     cancelSave(); // this write includes any pending edits
     const seq = editSeqRef.current;
@@ -8403,30 +9320,163 @@ function App() {
             lastSaved: timestamp
           });
         }
-        return plan;
+        return {
+          ...plan,
+          archive: a.entries
+        };
       }
     } catch (e) {
       if (e.code === 'conflict' && isDirtyRef.current) askConflict();else {
         showToast('Archive action failed: ' + e.message, 'err');
         if (isDirtyRef.current) triggerSave();
       }
-      return null;
+      throw e;
     }
     if (isDirtyRef.current) triggerSave();
     return null;
   });
   const plural = n => `${n} item${n > 1 ? 's' : ''}`;
-  const handleArchiveItems = async ids => {
+  const archiveItems = async ids => {
     const today = new Date().toISOString().slice(0, 10);
     const plan = await moveItems((entries, archive) => planArchive(entries, archive, ids, today), (b, a) => Storage.saveArchive(b, a), 'item_archived', 'moved to archive.md');
     if (plan) showToast(`Archived ${plural(plan.moved.length)}`);
+    return plan;
   };
-  const handleRestoreItems = async ids => {
+  const restoreItems = async ids => {
     const plan = await moveItems((entries, archive) => planRestore(entries, archive, ids), (b, a) => Storage.restoreFromArchive(b, a), 'item_restored', 'restored from archive');
-    if (!plan) return;
+    if (!plan) return null;
     const n = plan.orphans.length;
     showToast(`Restored ${plural(plan.restored.length)}` + (n ? ` (${n} to root - parent not found)` : ''));
+    return plan;
   };
+
+  // The user has already been told about an error.
+  const handleArchiveItems = ids => archiveItems(ids).catch(() => null);
+  const handleRestoreItems = ids => restoreItems(ids).catch(() => null);
+
+  // ---- What agents can use, see agent.jsx ----
+  // Their next step looks at the screen, so these render at once.
+  const showItems = (ids, {
+    always = false
+  } = {}) => {
+    const entries = latestData.current.entries;
+    const open = {};
+    for (const id of ids) for (const parent of parentsOf(entries, id) || []) open[parent.id] = true;
+    const at = Date.now();
+    ReactDOM.flushSync(() => {
+      setView('backlog');
+      if (always) setFilters(f => isListed(entries, f, ids[0]) ? f : NO_FILTERS);
+      setExpandedMap(m => ({
+        ...m,
+        ...open
+      }));
+      setShown({
+        ids,
+        at
+      });
+    });
+    setTimeout(() => setShown(s => s?.at === at ? null : s), 2500);
+  };
+  const isListed = (entries, filters, id) => {
+    if (filters.scope === 'top') return entries.some(it => it.id === id);
+    const matches = matchItems(entries, filters);
+    return !matches || matches.has(findItem(entries, id));
+  };
+
+  // Both resolve to false if the user stops the agent.
+  const playDialog = async (dialog, patch) => {
+    const finished = await new Promise(done => ReactDOM.flushSync(() => setItemDialog({
+      ...dialog,
+      play: {
+        patch,
+        done
+      }
+    })));
+    ReactDOM.flushSync(() => setItemDialog(null));
+    return finished;
+  };
+  const playQuestion = async items => {
+    const finished = await new Promise(done => {
+      ReactDOM.flushSync(() => setConfirm({
+        eyebrow: 'An agent is working',
+        title: `Delete ${plural(items.length)}?`,
+        message: items.slice(0, 5).map(it => it.title).join(', ') + (items.length > 5 ? ', …' : ''),
+        confirmLabel: 'Delete',
+        danger: true,
+        onCancel: () => done(false),
+        onConfirm: () => done(true)
+      }));
+      pause(1500).then(() => done(true));
+    });
+    ReactDOM.flushSync(() => setConfirm(null));
+    return finished;
+  };
+  agentAppRef.current = {
+    data: () => latestData.current,
+    dirty: () => isDirtyRef.current,
+    view,
+    filters,
+    rows,
+    tweaks,
+    saveState,
+    settled: shownFilters === filters,
+    open: {
+      dialog: itemDialog && {
+        mode: itemDialog.mode,
+        itemId: itemDialog.itemId || itemDialog.parentId
+      },
+      question: !!confirm || importExportOpen,
+      conflict: !!confirm?.conflict
+    },
+    notReady: () => isLoading ? 'the backlog is being loaded; try again in a second' : needsConnect ? 'no backlog is open: the user has to choose a folder in the app first' : loadError ? `the backlog could not be loaded: ${loadError}` : null,
+    typing: () => Date.now() - searchedAtRef.current < 3000,
+    edit,
+    saveAll,
+    show: showItems,
+    playDialog,
+    playQuestion,
+    renameExpanded: ids => setExpandedMap(m => {
+      const next = {
+        ...m
+      };
+      for (const [old, id] of Object.entries(ids)) if (old !== id && old in m) {
+        next[id] = m[old];
+        delete next[old];
+      }
+      return next;
+    }),
+    loadArchive: readArchive,
+    archive: archiveItems,
+    restore: restoreItems,
+    listBackups: () => Storage.listBackups(),
+    restoreBackup,
+    set: ({
+      page,
+      theme,
+      sort,
+      mode,
+      filters,
+      expanded
+    }) => ReactDOM.flushSync(() => {
+      if (page) setView(page);
+      if (theme) setTweak('theme', theme);
+      if (sort) setTweak('sort_mode', sort);
+      if (mode) setTweak('agent_mode', mode);
+      if (filters) setFilters(f => ({
+        ...f,
+        ...filters
+      }));
+      if (Object.keys(expanded).length) setExpandedMap(m => ({
+        ...m,
+        ...expanded
+      }));
+    })
+  };
+  useEffectMain(() => {
+    if (agentAccess?.url) Storage.backend.agentEvent('backlog.changed', {
+      items: totalCount
+    }).catch(e => console.error(e));
+  }, [data.entries]);
   const saveLabel = saveState.status === 'saving' ? 'Saving…' : saveState.status === 'error' ? 'Save failed' : `Saved · ${fmtTimestamp(saveState.lastSaved)}`;
   const hasFilters = filters.text || filters.statuses?.length || filters.priorities?.length || filters.tags?.length || filters.dueRange;
   if (isLoading) {
@@ -8465,10 +9515,13 @@ function App() {
     saveLabel: saveLabel,
     storageMode: storageMode,
     searchValue: filters.text,
-    onSearch: v => setFilters({
-      ...filters,
-      text: v
-    }),
+    onSearch: v => {
+      searchedAtRef.current = Date.now();
+      setFilters({
+        ...filters,
+        text: v
+      });
+    },
     onForceSave: () => triggerSave('Saved manually'),
     onOpenImportExport: () => setImportExportOpen(true),
     theme: tweaks.theme,
@@ -8594,7 +9647,8 @@ function App() {
     setExpanded: setExpanded,
     onMutate: onMutate,
     query: query,
-    statusStyle: tweaks.status_style
+    statusStyle: tweaks.status_style,
+    shown: shown
   }), query && /*#__PURE__*/React.createElement(ArchiveSearchResults, {
     query: query,
     archiveEntries: archiveData.entries,
@@ -8605,6 +9659,13 @@ function App() {
       initial: item
     })
   })))) : /*#__PURE__*/React.createElement(AdminPage, {
+    agents: /*#__PURE__*/React.createElement(AgentCard, {
+      access: agentAccess,
+      setAccess: setAgentAccess,
+      showToast: showToast,
+      mode: tweaks.agent_mode,
+      setMode: m => setTweak('agent_mode', m)
+    }),
     data: data,
     history: data.history,
     tweaks: tweaks,
@@ -8645,22 +9706,27 @@ function App() {
       initial: item
     })
   }), itemDialog && /*#__PURE__*/React.createElement(ItemDialog, {
-    key: itemDialog.itemId || itemDialog.parentId || itemDialog.mode,
+    key: (itemDialog.play ? 'play-' : '') + (itemDialog.itemId || itemDialog.parentId || itemDialog.mode),
     open: true,
     mode: itemDialog.mode,
     initial: itemDialog.initial,
     recentTags: recentTags,
     onClose: () => setItemDialog(null),
-    onSubmit: submitItemDialog
+    onSubmit: submitItemDialog,
+    play: itemDialog.play
   }), /*#__PURE__*/React.createElement(ConfirmDialog, {
     open: !!confirm,
+    eyebrow: confirm?.eyebrow,
     title: confirm?.title,
     message: confirm?.message,
     detail: confirm?.detail,
     confirmLabel: confirm?.confirmLabel,
     danger: confirm?.danger,
     alternative: confirm?.alternative,
-    onCancel: () => setConfirm(null),
+    onCancel: () => {
+      confirm.onCancel?.();
+      setConfirm(null);
+    },
     onConfirm: confirm?.onConfirm
   }), /*#__PURE__*/React.createElement(ImportExportDialog, {
     open: importExportOpen,

@@ -58,8 +58,10 @@ function App() {
   const [needsConnect, setNeedsConnect] = useStateMain(false);
   const [loadError, setLoadError]   = useStateMain(null); // message; saving is off while set
   const [archiveData, setArchiveData] = useStateMain({ entries: [], history: [] });
+  const [agentAccess, setAgentAccess] = useStateMain(null); // only in the desktop app
+  const [shown, setShown]           = useStateMain(null); // items an agent points at: { ids, at }
 
-  const TWEAK_DEFAULTS = { accent_hue: 35, density: 'comfortable', show_ids: false, paper_texture: true, status_style: 'color', sort_mode: 'priority', theme: 'system' };
+  const TWEAK_DEFAULTS = { accent_hue: 35, density: 'comfortable', show_ids: false, paper_texture: true, status_style: 'color', sort_mode: 'priority', theme: 'system', agent_mode: 'visible' };
   const [tweaks, setTweak] = useTweaks({ ...TWEAK_DEFAULTS, ...(loadLocalState()?.tweaks ?? {}) });
 
   // Refs for async callbacks that need latest state without stale closures.
@@ -70,6 +72,8 @@ function App() {
   const saveRequestRef    = useRefMain({});   // label and options of the last triggerSave
   const editSeqRef        = useRefMain(0); // tells whether edits arrived during a save
   const writingRef        = useRefMain(Promise.resolve());
+  const searchedAtRef     = useRefMain(0); // when the user last typed in the search field
+  const agentAppRef       = useRefMain(null);
 
   // The ref changes at once, not after rendering: closing the app can save right away.
   const setData = (next) => {
@@ -109,6 +113,9 @@ function App() {
         const mode = await Storage.detect();
         setStorageMode(mode);
         await Storage.backend?.onClosing?.(handleClosing);
+        // The app works without agents, too.
+        Storage.backend?.onAgentCall?.(createAgent(() => agentAppRef.current))
+          .then(setAgentAccess, e => console.error(e));
 
         if (mode === 'local') { setIsLoading(false); return; }
 
@@ -266,11 +273,17 @@ function App() {
     }
   });
 
-  // The desktop window is about to close. Resolves to true if nothing would be lost.
-  const handleClosing = async () => {
+  // Resolves to the error, or to null if everything is saved.
+  const saveAll = async () => {
     await writingRef.current;
     let error = null;
     while (isDirtyRef.current && !error) error = await saveNow();
+    return error;
+  };
+
+  // The desktop window is about to close. Resolves to true if nothing would be lost.
+  const handleClosing = async () => {
+    const error = await saveAll();
     if (error && error.code !== 'conflict') {
       setConfirm({
         title:   'Your last changes are not saved',
@@ -324,6 +337,7 @@ function App() {
 
   // The file changed on disk while there are unsaved edits: the user picks a version.
   const askConflict = () => setConfirm({
+    conflict: true,
     title:   'backlog.md changed on disk',
     message: 'Another program changed the file, and you have unsaved edits here. Which version do you want to keep?',
     detail:  <span className="muted">If you keep yours, the version on disk is saved to backups first.</span>,
@@ -471,6 +485,13 @@ function App() {
   }, []);
 
   // ---- Restore from backup ----
+  const restoreBackup = async (name) => {
+    cancelSave();
+    const result = await Storage.restoreBackup(name);
+    if (!result.ok) throw new Error(result.error || 'Restore failed');
+    await loadBacklog();
+  };
+
   const handleRestore = (b) => {
     setConfirm({
       title:    'Restore this backup?',
@@ -495,10 +516,7 @@ function App() {
         setConfirm(null);
         try {
           if (Storage.mode !== 'local') {
-            cancelSave();
-            const result = await Storage.restoreBackup(b.name);
-            if (!result.ok) throw new Error(result.error || 'Restore failed');
-            await loadBacklog();
+            await restoreBackup(b.name);
           }
           showToast(`Restored from ${b.name.slice(0, 28)}…`);
         } catch (e) {
@@ -517,11 +535,16 @@ function App() {
   };
 
   // ---- Archive functions ----
+  const readArchive = async () => {
+    const { entries, history } = await Storage.openArchive();
+    setArchiveData({ entries, history });
+    return entries;
+  };
+
   const loadArchive = async () => {
     if (Storage.mode === 'local') return;
     try {
-      const { entries, history } = await Storage.openArchive();
-      setArchiveData({ entries, history });
+      await readArchive();
     } catch (e) {
       showToast('Archive not loaded: ' + e.message, 'err');
     }
@@ -534,6 +557,7 @@ function App() {
 
   // Archive or restore. Both files are read again first, so that nothing is written
   // over a file that could not be read or that changed on disk.
+  // Resolves to the plan, or to null if there was nothing to move. Throws after telling the user.
   const moveItems = (makePlan, write, action, details) => oneAtATime(async () => {
     cancelSave(); // this write includes any pending edits
     const seq = editSeqRef.current;
@@ -562,7 +586,7 @@ function App() {
           isDirtyRef.current = false;
           setSaveState({ status: 'saved', lastSaved: timestamp });
         }
-        return plan;
+        return { ...plan, archive: a.entries };
       }
     } catch (e) {
       if (e.code === 'conflict' && isDirtyRef.current) askConflict();
@@ -570,7 +594,7 @@ function App() {
         showToast('Archive action failed: ' + e.message, 'err');
         if (isDirtyRef.current) triggerSave();
       }
-      return null;
+      throw e;
     }
     if (isDirtyRef.current) triggerSave();
     return null;
@@ -578,22 +602,105 @@ function App() {
 
   const plural = (n) => `${n} item${n > 1 ? 's' : ''}`;
 
-  const handleArchiveItems = async (ids) => {
+  const archiveItems = async (ids) => {
     const today = new Date().toISOString().slice(0, 10);
     const plan = await moveItems(
       (entries, archive) => planArchive(entries, archive, ids, today),
       (b, a) => Storage.saveArchive(b, a), 'item_archived', 'moved to archive.md');
     if (plan) showToast(`Archived ${plural(plan.moved.length)}`);
+    return plan;
   };
 
-  const handleRestoreItems = async (ids) => {
+  const restoreItems = async (ids) => {
     const plan = await moveItems(
       (entries, archive) => planRestore(entries, archive, ids),
       (b, a) => Storage.restoreFromArchive(b, a), 'item_restored', 'restored from archive');
-    if (!plan) return;
+    if (!plan) return null;
     const n = plan.orphans.length;
     showToast(`Restored ${plural(plan.restored.length)}` + (n ? ` (${n} to root - parent not found)` : ''));
+    return plan;
   };
+
+  // The user has already been told about an error.
+  const handleArchiveItems = (ids) => archiveItems(ids).catch(() => null);
+  const handleRestoreItems = (ids) => restoreItems(ids).catch(() => null);
+
+  // ---- What agents can use, see agent.jsx ----
+  // Their next step looks at the screen, so these render at once.
+  const showItems = (ids, { always = false } = {}) => {
+    const entries = latestData.current.entries;
+    const open = {};
+    for (const id of ids) for (const parent of parentsOf(entries, id) || []) open[parent.id] = true;
+    const at = Date.now();
+    ReactDOM.flushSync(() => {
+      setView('backlog');
+      if (always) setFilters(f => isListed(entries, f, ids[0]) ? f : NO_FILTERS);
+      setExpandedMap(m => ({ ...m, ...open }));
+      setShown({ ids, at });
+    });
+    setTimeout(() => setShown(s => s?.at === at ? null : s), 2500);
+  };
+  const isListed = (entries, filters, id) => {
+    if (filters.scope === 'top') return entries.some(it => it.id === id);
+    const matches = matchItems(entries, filters);
+    return !matches || matches.has(findItem(entries, id));
+  };
+
+  // Both resolve to false if the user stops the agent.
+  const playDialog = async (dialog, patch) => {
+    const finished = await new Promise(done =>
+      ReactDOM.flushSync(() => setItemDialog({ ...dialog, play: { patch, done } })));
+    ReactDOM.flushSync(() => setItemDialog(null));
+    return finished;
+  };
+  const playQuestion = async (items) => {
+    const finished = await new Promise(done => {
+      ReactDOM.flushSync(() => setConfirm({
+        eyebrow: 'An agent is working',
+        title:   `Delete ${plural(items.length)}?`,
+        message: items.slice(0, 5).map(it => it.title).join(', ') + (items.length > 5 ? ', …' : ''),
+        confirmLabel: 'Delete', danger: true,
+        onCancel:  () => done(false),
+        onConfirm: () => done(true),
+      }));
+      pause(1500).then(() => done(true));
+    });
+    ReactDOM.flushSync(() => setConfirm(null));
+    return finished;
+  };
+
+  agentAppRef.current = {
+    data: () => latestData.current, dirty: () => isDirtyRef.current,
+    view, filters, rows, tweaks, saveState, settled: shownFilters === filters,
+    open: {
+      dialog:   itemDialog && { mode: itemDialog.mode, itemId: itemDialog.itemId || itemDialog.parentId },
+      question: !!confirm || importExportOpen,
+      conflict: !!confirm?.conflict,
+    },
+    notReady: () => isLoading ? 'the backlog is being loaded; try again in a second'
+      : needsConnect ? 'no backlog is open: the user has to choose a folder in the app first'
+      : loadError ? `the backlog could not be loaded: ${loadError}` : null,
+    typing: () => Date.now() - searchedAtRef.current < 3000,
+    edit, saveAll, show: showItems, playDialog, playQuestion,
+    renameExpanded: (ids) => setExpandedMap(m => {
+      const next = { ...m };
+      for (const [old, id] of Object.entries(ids)) if (old !== id && old in m) { next[id] = m[old]; delete next[old]; }
+      return next;
+    }),
+    loadArchive: readArchive, archive: archiveItems, restore: restoreItems,
+    listBackups: () => Storage.listBackups(), restoreBackup,
+    set: ({ page, theme, sort, mode, filters, expanded }) => ReactDOM.flushSync(() => {
+      if (page)    setView(page);
+      if (theme)   setTweak('theme', theme);
+      if (sort)    setTweak('sort_mode', sort);
+      if (mode)    setTweak('agent_mode', mode);
+      if (filters) setFilters(f => ({ ...f, ...filters }));
+      if (Object.keys(expanded).length) setExpandedMap(m => ({ ...m, ...expanded }));
+    }),
+  };
+  useEffectMain(() => {
+    if (agentAccess?.url) Storage.backend.agentEvent('backlog.changed', { items: totalCount }).catch(e => console.error(e));
+  }, [data.entries]);
 
   const saveLabel  = saveState.status === 'saving' ? 'Saving…'
                    : saveState.status === 'error'  ? 'Save failed'
@@ -619,7 +726,7 @@ function App() {
         saveState={saveState} saveLabel={saveLabel}
         storageMode={storageMode}
         searchValue={filters.text}
-        onSearch={(v) => setFilters({ ...filters, text: v })}
+        onSearch={(v) => { searchedAtRef.current = Date.now(); setFilters({ ...filters, text: v }); }}
         onForceSave={() => triggerSave('Saved manually')}
         onOpenImportExport={() => setImportExportOpen(true)}
         theme={tweaks.theme}
@@ -740,6 +847,7 @@ function App() {
                   onMutate={onMutate}
                   query={query}
                   statusStyle={tweaks.status_style}
+                  shown={shown}
                 />
               )}
               {query && (
@@ -756,6 +864,8 @@ function App() {
         </div>
       ) : (
         <AdminPage
+          agents={<AgentCard access={agentAccess} setAccess={setAgentAccess} showToast={showToast}
+            mode={tweaks.agent_mode} setMode={m => setTweak('agent_mode', m)}/>}
           data={data}
           history={data.history}
           tweaks={tweaks}
@@ -790,24 +900,26 @@ function App() {
       )}
 
       {itemDialog && <ItemDialog
-        key={itemDialog.itemId || itemDialog.parentId || itemDialog.mode}
+        key={(itemDialog.play ? 'play-' : '') + (itemDialog.itemId || itemDialog.parentId || itemDialog.mode)}
         open
         mode={itemDialog.mode}
         initial={itemDialog.initial}
         recentTags={recentTags}
         onClose={() => setItemDialog(null)}
         onSubmit={submitItemDialog}
+        play={itemDialog.play}
       />}
 
       <ConfirmDialog
         open={!!confirm}
+        eyebrow={confirm?.eyebrow}
         title={confirm?.title}
         message={confirm?.message}
         detail={confirm?.detail}
         confirmLabel={confirm?.confirmLabel}
         danger={confirm?.danger}
         alternative={confirm?.alternative}
-        onCancel={() => setConfirm(null)}
+        onCancel={() => { confirm.onCancel?.(); setConfirm(null); }}
         onConfirm={confirm?.onConfirm}
       />
 

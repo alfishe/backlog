@@ -10,23 +10,54 @@ use store::{Error, Result, Store};
 /// Overrides the remembered folder, for tests and scripts.
 const FOLDER_VAR: &str = "PERSONAL_BACKLOG_DIR";
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
 struct Settings {
     folder: Option<PathBuf>,
+    /// Whether agents may control the app.
+    agents: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { folder: None, agents: true }
+    }
 }
 
 pub struct Folder {
-    settings: PathBuf,
+    file: PathBuf,
+    settings: Mutex<Settings>,
     current: Mutex<(Option<PathBuf>, Option<Arc<Store>>)>,
 }
 
 impl Folder {
-    pub fn new(settings: PathBuf) -> Self {
-        let folder = std::env::var_os(FOLDER_VAR).map(PathBuf::from).or_else(|| {
-            // Without readable settings the user simply chooses the folder again.
-            serde_json::from_slice::<Settings>(&fs::read(&settings).ok()?).ok()?.folder
-        });
-        Folder { settings, current: Mutex::new((folder, None)) }
+    pub fn new(file: PathBuf) -> Self {
+        // Without readable settings the user simply chooses the folder again.
+        let settings: Settings = fs::read(&file).ok().and_then(|json| serde_json::from_slice(&json).ok()).unwrap_or_default();
+        let folder = std::env::var_os(FOLDER_VAR).map(PathBuf::from).or_else(|| settings.folder.clone());
+        Folder { file, settings: Mutex::new(settings), current: Mutex::new((folder, None)) }
+    }
+
+    pub fn agents(&self) -> bool {
+        self.settings.lock().unwrap_or_else(PoisonError::into_inner).agents
+    }
+
+    pub fn set_agents(&self, agents: bool) -> Result<()> {
+        self.remember(|settings| settings.agents = agents)
+    }
+
+    fn remember(&self, change: impl FnOnce(&mut Settings)) -> Result<()> {
+        let failed = |e: std::io::Error| Error::Io(format!("The settings could not be saved: {e}"));
+        let mut settings = self.settings.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut new = settings.clone();
+        change(&mut new);
+        let json = serde_json::to_vec_pretty(&new).map_err(|e| Error::Io(e.to_string()))?;
+        if let Some(dir) = self.file.parent() {
+            fs::create_dir_all(dir).map_err(failed)?;
+        }
+        fs::write(&self.file, json).map_err(failed)?;
+        *settings = new;
+        Ok(())
     }
 
     pub fn path(&self) -> Option<PathBuf> {
@@ -48,13 +79,7 @@ impl Folder {
     /// Switch to another folder and remember it.
     pub fn set(&self, folder: &Path) -> Result<()> {
         let store = Store::open(folder)?;
-        let failed = |e: std::io::Error| Error::Io(format!("The folder could not be remembered: {e}"));
-        let json = serde_json::to_vec_pretty(&Settings { folder: Some(folder.into()) })
-            .map_err(|e| Error::Io(e.to_string()))?;
-        if let Some(dir) = self.settings.parent() {
-            fs::create_dir_all(dir).map_err(failed)?;
-        }
-        fs::write(&self.settings, json).map_err(failed)?;
+        self.remember(|settings| settings.folder = Some(folder.into()))?;
         *self.current.lock().unwrap_or_else(PoisonError::into_inner) =
             (Some(folder.into()), Some(Arc::new(store)));
         Ok(())

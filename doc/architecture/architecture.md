@@ -63,10 +63,13 @@ flowchart TB
     P["Web view: the same page, without web fonts"] -->|"Tauri commands"| R["Rust: window, commands, closing"]
     R --> S["store crate: revisions, atomic saves, backups, archive"]
     S --> F["backlog.md, archive.md, backups/"]
+    A["AI agent"] -->|"MCP on 127.0.0.1"| M["agent crate: server"]
+    M -->|"event"| P
 ```
 
 The page cannot name a path or reach the network. See the [target design](../desktop/02-target-design.md)
-and the [test plan](../desktop/04-test-plan.md).
+and the [test plan](../desktop/04-test-plan.md). Agents go through the page, so their changes take
+the same path as a person's: [Agent interface](../desktop/05-agent-interface.md).
 
 ## 3. Technology Stack
 
@@ -126,6 +129,7 @@ The source code is split across files in `web/` and compiled to a single self-co
 | `filter-panel.jsx` | Presentation | Left sidebar: status/priority/tag/date filters with multi-select. |
 | `tweaks-panel.jsx` | Presentation | Settings slide-out: density, accent hue, status glyph style. |
 | `dialogs.jsx` | Presentation | `<ItemDialog>`, `<ConfirmDialog>`, `<ImportExportDialog>`. |
+| `agent.jsx` | Application | Methods for AI agents (desktop app only), `<AgentCard>` for the Admin page. |
 | `helpers.jsx` | Domain | `walkTree`, `findItem`, `countAll`, `countByStatus`, `useTweaks` hook, formatting utilities. |
 
 ### 4.3 State Management

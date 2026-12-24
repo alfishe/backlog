@@ -1,5 +1,5 @@
 // Test of one release package (B3): install it, start the app, add an item with the
-// keyboard, uninstall, and check that the backlog is still there.
+// keyboard and one as an agent, uninstall, and check that the backlog is still there.
 //   node src-tauri/e2e/package.js <file.dmg | -setup.exe | .deb | .AppImage>
 // Installs for real, so use a test computer. Linux needs an X server and xdotool, and
 // macOS the permission to send keys (Accessibility).
@@ -12,8 +12,10 @@ const { until, sleep } = require('./driver');
 
 const file = path.resolve(process.argv[2]);
 const TITLE = 'package test';
+const AGENT_TITLE = 'added by an agent';
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'backlog-package-'));
 const data = path.join(temp, 'data');
+const instances = path.join(temp, 'instances');
 const run = (command, ...args) => execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
 const root = (...command) => process.getuid() ? run('sudo', ...command) : run(...command);
 const check = (ok, what) => { if (!ok) throw new Error(what); console.log(`ok: ${what}`); };
@@ -55,6 +57,8 @@ const packages = {
       fs.chmodSync(program, 0o755);
       return program;
     },
+    // The app puts it there, because an AppImage has no fixed place.
+    bridge: () => path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local/share'), 'io.github.alfishe.backlog/personal-backlog-mcp'),
     uninstall: program => fs.rmSync(program),
   },
 };
@@ -109,6 +113,16 @@ press(36)
   },
 }[process.platform];
 
+// Start the bridge like an MCP client does, and add an item.
+function callAgent(bridge) {
+  const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'invoke', arguments: { name: 'items.add', arguments: { title: AGENT_TITLE } } } };
+  const answer = JSON.parse(execFileSync(bridge, [], {
+    input: JSON.stringify(request) + '\n', encoding: 'utf8', timeout: 40000,
+    env: { ...process.env, PERSONAL_BACKLOG_INSTANCES_DIR: instances },
+  }));
+  if (answer.result?.isError !== undefined) throw new Error(JSON.stringify(answer));
+}
+
 const freePort = () => new Promise(done => {
   const server = net.createServer().listen(0, '127.0.0.1', () => { const { port } = server.address(); server.close(() => done(port)); });
 });
@@ -130,7 +144,7 @@ const isOpen = port => new Promise(done => {
       detached: process.platform !== 'win32', // its own process group, to end all of it
       stdio: ['ignore', 'inherit', 'inherit'],
       env: {
-        ...process.env, PERSONAL_BACKLOG_DIR: data,
+        ...process.env, PERSONAL_BACKLOG_DIR: data, PERSONAL_BACKLOG_INSTANCES_DIR: instances,
         TAURI_WEBDRIVER_PORT: String(driverPort),
         WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${debugPort}`,
         APPIMAGE_EXTRACT_AND_RUN: '1', // no FUSE needed
@@ -147,6 +161,8 @@ const isOpen = port => new Promise(done => {
       }, 60000)]);
       check(true, 'started, and the new item is saved');
       check(!await isOpen(driverPort), 'no WebDriver server inside');
+      callAgent(kind.bridge?.() ?? path.join(path.dirname(program), `personal-backlog-mcp${path.extname(file) === '.exe' ? '.exe' : ''}`));
+      check(fs.readFileSync(backlog, 'utf8').includes(AGENT_TITLE), 'an agent added an item');
     } finally {
       if (process.platform === 'win32') { try { run('taskkill', '/T', '/F', '/PID', String(app.pid)); } catch { /* it has ended */ } }
       else { try { process.kill(-app.pid, 'SIGKILL'); } catch { /* it has ended */ } }

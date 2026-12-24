@@ -116,8 +116,13 @@ The Valgrind command is in `.github/workflows/nightly.yml`. On macOS, run the bu
 with `leaks --atExit -- <test>`. On Windows, AddressSanitizer works without `-Zbuild-std`,
 but needs the folder of Visual Studio's `clang_rt.asan_dynamic-x86_64.dll` in `PATH`.
 
+**Random agent calls (M4)** are in `src-tauri/e2e/agent.test.js`: calls in both modes at once, while
+a person opens and closes a dialog. After each round, the file and the screen must agree. `SEED`
+chooses another sequence.
+
 **Long run (M5).** The real app works through a script: add, edit, search, expand,
-drag, archive, reload, open and close dialogs. It uses 10,000 items for 2 hours per
+drag, archive, reload, open and close dialogs. An agent reads meanwhile, and makes changes of its
+own after each cycle. It uses 10,000 items for 2 hours per
 system, and 100,000 items for 30 minutes.
 
 ```mermaid

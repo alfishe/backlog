@@ -16,6 +16,7 @@ flowchart LR
     P3 --> P5["Phase 5<br/>Stress and sanitizers"]
     P4 --> P5
     P5 --> P6["Phase 6<br/>Packages and release"]
+    P6 --> P7["Phase 7<br/>Agent interface"]
 ```
 
 Each phase ends with passing tests and can be merged separately. In phases 0 and 4,
@@ -158,7 +159,8 @@ With 10,000 items on Windows, the 2-hour run failed: 502 to 727 MB. It measured 
 that was waiting for garbage collection. The script now asks WebView2 to collect garbage
 before each measurement. In a run with that change, the lowest memory use was 571 MB in
 minutes 10 to 20 and 597 MB in minutes 40 to 48, and the JS heap kept returning to about
-50 MB. A full 2-hour run with this change is still to be done.
+50 MB. A second run of 39 minutes stayed at 594 MB. A full 2-hour run with this change is still
+to be done.
 
 ### Phase 6: packages and release
 
@@ -180,6 +182,10 @@ Built and tested by hand, each with install, start, add an item, uninstall:
 Not tested yet: the Intel half of the macOS app, the Linux arm64 packages, and the release
 workflow itself. The workflow tests the first two when it runs. The AppImage expects the
 graphics libraries (Mesa) that every desktop system has.
+
+### Phase 7: agent interface (done)
+
+G52 to G57, with their tests, are in [Agent interface](05-agent-interface.md#7-work-and-tests).
 
 ## 3. Risks
 

@@ -50,7 +50,8 @@ class App {
   spawn(port) {
     const child = spawn(binary, [], {
       stdio: ['ignore', 'ignore', 'pipe'],
-      env: { ...process.env, PERSONAL_BACKLOG_DIR: this.data, E2E_DIR: this.dir, E2E_ID: this.id, TAURI_WEBDRIVER_PORT: String(port) },
+      env: { ...process.env, PERSONAL_BACKLOG_DIR: this.data, E2E_DIR: this.dir, E2E_ID: this.id, TAURI_WEBDRIVER_PORT: String(port),
+        PERSONAL_BACKLOG_MCP_PORT: '0', PERSONAL_BACKLOG_INSTANCES_DIR: path.join(this.dir, 'instances') },
     });
     child.stderr.on('data', text => { this.errors += text; process.stderr.write(text); });
     const exited = new Promise((done, fail) => { child.once('exit', done); child.once('error', fail); });
@@ -59,6 +60,7 @@ class App {
   }
 
   async start() {
+    this.agentUrl = null;
     const port = await freePort();
     this.url = `http://127.0.0.1:${port}`;
     ({ child: this.process, exited: this.exited } = this.spawn(port));
@@ -130,6 +132,18 @@ class App {
     return Promise.race([this.exited.then(code => code ?? 'killed'), sleep(timeout).then(() => { throw new Error('The app is still open'); })]);
   }
 
+  // Call a method like an agent does. Throws with the error's code.
+  async agent(method, args = {}) {
+    if (!this.agentUrl) {
+      const dir = path.join(this.dir, 'instances');
+      this.agentUrl = await until('agent access', () => JSON.parse(fs.readFileSync(path.join(dir, fs.readdirSync(dir)[0]), 'utf8')).url);
+    }
+    const response = await fetch(`${this.agentUrl}/api/v1/${method}`, { method: 'POST', body: JSON.stringify(args) });
+    const answer = await response.json();
+    if (!response.ok) throw Object.assign(new Error(answer.error?.message), { code: answer.error?.code });
+    return answer;
+  }
+
   file(name = 'backlog.md') { return path.join(this.data, name); }
   read(name) { return fs.readFileSync(this.file(name), 'utf8'); }
   backups() {
@@ -138,4 +152,4 @@ class App {
   }
 }
 
-module.exports = { App, until, sleep };
+module.exports = { App, until, sleep, binary };

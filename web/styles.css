@@ -424,6 +424,7 @@ input { font: inherit; color: inherit; }
 
 /* ---------- Tree rows ---------- */
 .tree {
+  position: relative;
   background: var(--paper);
   border: 1px solid var(--rule);
   border-radius: var(--radius-lg);
@@ -442,6 +443,7 @@ input { font: inherit; color: inherit; }
 .row:last-child { border-bottom: 0; }
 .row:hover { background: oklch(0.985 0.005 80 / 0.7); }
 .row.dimmed { opacity: 0.45; }
+.row.marked { box-shadow: inset 0 0 0 2px var(--accent); }
 .row.drop-target { box-shadow: inset 0 2px 0 var(--accent); background: var(--accent-soft); }
 
 .row.p0 { background: linear-gradient(90deg, var(--accent-soft) 0%, transparent 60%); }
@@ -662,7 +664,7 @@ input { font: inherit; color: inherit; }
 .admin-head { display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 24px; }
 .admin-head h2 { font-size: 26px; font-weight: 600; letter-spacing: -0.015em; margin: 0; }
 .admin-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
-.card { background: var(--paper); border: 1px solid var(--rule); border-radius: var(--radius-lg); padding: 18px 20px; box-shadow: var(--shadow-2); }
+.card { min-width: 0; background: var(--paper); border: 1px solid var(--rule); border-radius: var(--radius-lg); padding: 18px 20px; box-shadow: var(--shadow-2); }
 .card.span-2 { grid-column: span 2; }
 .card.span-3 { grid-column: span 3; }
 .card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; gap: 10px; }
@@ -1450,3 +1452,10 @@ input { font: inherit; color: inherit; }
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent);
           mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent);
 }
+
+/* Admin: agents */
+.agent-switch { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+.agent-switch input { accent-color: var(--accent); }
+.agent-error { color: var(--accent-deep); font-size: 12px; }
+.agent-command { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.agent-command code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; font-size: 11px; padding: 6px 8px; border-radius: 6px; background: var(--bg-2); }

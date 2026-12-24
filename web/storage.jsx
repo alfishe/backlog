@@ -719,6 +719,21 @@ const TauriBackend = {
       this.finishClose(await save().catch(() => false));
     });
   },
+
+  // `run(method, args)` carries out what an agent asks for. Resolves to how agents can connect.
+  async onAgentCall(run) {
+    await window.__TAURI__.event.listen('agent', async ({ payload: { id, method, args } }) => {
+      let result = null, error = null;
+      try { result = JSON.stringify(await run(method, JSON.parse(args))) ?? null; }
+      catch (e) { error = { code: e.code ?? null, message: e.message }; }
+      this._call('agent_answer', { id, result, error }).catch(e => console.error(e));
+    });
+    return this._call('agent_ready');
+  },
+  setAgentAccess(enabled) { return this._call('set_agent_access', { enabled }); },
+  pause(ms) { return this._call('pause', { ms }); },
+  // For agents that listen for events.
+  agentEvent(name, data)  { return this._call('agent_event', { name, data: JSON.stringify(data) }); },
 };
 
 // ---- Storage — detect backend and delegate ----

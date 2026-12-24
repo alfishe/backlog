@@ -68,7 +68,7 @@ jobs:
       - run: cargo build --release --features e2e --locked
         working-directory: src-tauri
       - name: End-to-end tests
-        run: ${{ runner.os == 'Linux' && 'xvfb-run -a dbus-run-session --' || '' }} node --test --test-reporter=spec src-tauri/e2e/app.test.js
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a dbus-run-session --' || '' }} node --test --test-reporter=spec src-tauri/e2e/app.test.js src-tauri/e2e/agent.test.js
         shell: bash
         env:
           E2E_PROFILE: release

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 
+mod agent;
 mod closing;
 mod commands;
 #[cfg(feature = "e2e")]
@@ -10,7 +11,7 @@ mod folder;
 mod menu;
 mod window;
 
-use tauri::Manager;
+use tauri::{Manager, RunEvent};
 
 fn main() {
     #[allow(unused_mut)]
@@ -41,15 +42,29 @@ fn main() {
         commands::export_backup,
         commands::open_external,
         commands::finish_close,
+        agent::agent_ready,
+        agent::set_agent_access,
+        agent::agent_answer,
+        agent::agent_event,
+        agent::pause,
     ])
     .on_window_event(closing::on_window_event)
     .setup(|app| {
+        #[cfg(not(feature = "e2e"))]
         let settings = app.path().app_config_dir()?.join("settings.json");
+        #[cfg(feature = "e2e")]
+        let settings = e2e::settings();
         app.manage(folder::Folder::new(settings));
         app.manage(closing::Closing::default());
+        app.manage(agent::Agents::default());
         window::create(app)?;
         Ok(())
     })
-    .run(context)
-    .expect("the app could not start");
+    .build(context)
+    .expect("the app could not start")
+    .run(|app, event| {
+        if let RunEvent::Exit = event {
+            app.state::<agent::Agents>().stop();
+        }
+    });
 }

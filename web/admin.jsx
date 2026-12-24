@@ -461,7 +461,7 @@ function AppearanceCard({ tweaks, setTweak }) {
   );
 }
 
-function AdminPage({ data, onClose, history, tweaks, setTweak, onForceSave, onForceBackup, onCompact, onRestore, onChangeFolder, onDownloadBackup, archiveData, onArchiveItems, onRestoreItems, onViewItem }) {
+function AdminPage({ agents, data, onClose, history, tweaks, setTweak, onForceSave, onForceBackup, onCompact, onRestore, onChangeFolder, onDownloadBackup, archiveData, onArchiveItems, onRestoreItems, onViewItem }) {
   const [previewBackup, setPreviewBackup] = useState(null);
 
   const counts = countByStatus(data.entries);
@@ -563,6 +563,7 @@ function AdminPage({ data, onClose, history, tweaks, setTweak, onForceSave, onFo
 
         {/* Appearance */}
         <AppearanceCard tweaks={tweaks} setTweak={setTweak}/>
+        {agents}
 
         {/* Status mix */}
         <section className="card">

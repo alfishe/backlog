@@ -108,7 +108,7 @@ function ItemPeek({ item, statusStyle, anchor }) {
 
 // Single tree row. `actions` never changes, so a row renders again only if its own data does.
 const ItemRow = React.memo(function ItemRow({ item, depth, expanded, hasChildren, statusStyle, actions,
-  canMoveUp, canMoveDown, dimmed, query, dropTarget }) {
+  canMoveUp, canMoveDown, dimmed, query, dropTarget, marked }) {
   const [statusOpen, setStatusOpen] = useState(false);
   const [priOpen, setPriOpen] = useState(false);
   const [peek, setPeek] = useState(null); // { x, y } once the mouse has rested for HOVER_PEEK_DELAY
@@ -143,7 +143,7 @@ const ItemRow = React.memo(function ItemRow({ item, depth, expanded, hasChildren
 
   return (
     <div
-      className={`row level-${depth} ${dimmed ? "dimmed" : ""} ${isP0 ? "p0" : ""} ${dropTarget ? "drop-target" : ""}`}
+      className={`row level-${depth} ${dimmed ? "dimmed" : ""} ${isP0 ? "p0" : ""} ${dropTarget ? "drop-target" : ""} ${marked ? "marked" : ""}`}
       data-id={item.id}
       draggable
       onDragStart={(e) => actions.dragStart(e, item)}
@@ -248,7 +248,8 @@ const OVERSCAN = 12;
 
 // The visible rows of the tree. Only those on screen are in the DOM: the space of the
 // others is filled with empty blocks. This needs all rows to have the same height.
-function BacklogTree({ rows, setExpanded, onMutate, query, statusStyle }) {
+// `shown` ({ ids, at }) marks these items and scrolls to the first.
+function BacklogTree({ rows, setExpanded, onMutate, query, statusStyle, shown: target }) {
   const treeRef = useRef(null);
   const [rowHeight, setRowHeight] = useState(39);
   const [range, setRange]         = useState([0, 60]); // first row, and the one after the last
@@ -325,6 +326,26 @@ function BacklogTree({ rows, setExpanded, onMutate, query, statusStyle }) {
     };
   }, []);
 
+  // Scroll to the item to show. Its row can appear a moment later, when the filter has changed.
+  const doneRef = useRef(0);
+  React.useLayoutEffect(() => {
+    if (!target || doneRef.current === target.at || Date.now() - target.at > 1000) return;
+    const at = rows.findIndex(r => r.item.id === target.ids[0]);
+    if (at < 0) return;
+    doneRef.current = target.at;
+    const tree = treeRef.current;
+    const clip = tree.closest('.content-scroll').getBoundingClientRect();
+    const top  = tree.getBoundingClientRect().top + at * rowHeight;
+    if (top >= Math.max(clip.top, 0) && top + rowHeight <= Math.min(clip.bottom, window.innerHeight)) return;
+    // The row may not be in the DOM, so scroll to something in its place.
+    const place = document.createElement('div');
+    place.style.cssText = `position:absolute;top:${at * rowHeight}px;height:${rowHeight}px;width:1px`;
+    tree.append(place);
+    place.scrollIntoView({ block: 'center' });
+    place.remove();
+    updateRange();
+  }, [target, rows]);
+
   // Rows that must stay even when scrolled away: the one with the focus and its
   // neighbours, so that Tab continues from there, and the one being dragged, because
   // removing it would end the drag.
@@ -347,7 +368,7 @@ function BacklogTree({ rows, setExpanded, onMutate, query, statusStyle }) {
     gap(i);
     next = i + 1;
     out.push(<ItemRow key={item.id} item={item} {...row} statusStyle={statusStyle} query={query} actions={actions}
-      dropTarget={dropTargetId === item.id && draggedId !== item.id}/>);
+      marked={!!target?.ids.includes(item.id)} dropTarget={dropTargetId === item.id && draggedId !== item.id}/>);
   }
   gap(rows.length);
 
