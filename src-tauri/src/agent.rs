@@ -2,6 +2,7 @@
 //! answers with a command. The page owns the data, so everything an agent does is on screen.
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -33,7 +34,15 @@ pub struct Agents {
 struct Calls {
     open: bool,
     last: u64,
-    waiting: HashMap<u64, Sender<MethodResult>>,
+    waiting: HashMap<u64, Waiting>,
+}
+
+struct Waiting {
+    answer: Sender<MethodResult>,
+    /// The file or folder the agent named. The page never names one itself: it can only ask
+    /// to use the one of a running call, so text in the backlog cannot reach other files.
+    path: Option<PathBuf>,
+    overwrite: bool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -82,7 +91,9 @@ fn call(app: &AppHandle, calls: &Mutex<Calls>, method: &str, args: &Value) -> Me
         }
         calls.last += 1;
         let id = calls.last;
-        calls.waiting.insert(id, sender);
+        let path = args.get("path").and_then(Value::as_str).map(PathBuf::from);
+        let overwrite = matches!(args.get("overwrite"), Some(Value::Bool(true)));
+        calls.waiting.insert(id, Waiting { answer: sender, path, overwrite });
         id
     };
     let sent = app.emit("agent", Call { id, method, args: args.dump() });
@@ -182,10 +193,43 @@ pub fn agent_answer(agents: State<Agents>, id: u64, result: Option<String>, erro
         (None, None) => Ok(Value::Null),
     };
     // Nobody waits any more if the call took too long.
-    if let Some(sender) = lock(&agents.calls).waiting.remove(&id) {
-        let _ = sender.send(result);
+    if let Some(call) = lock(&agents.calls).waiting.remove(&id) {
+        let _ = call.answer.send(result);
     }
     Ok(())
+}
+
+/// The path that the agent gave in this call, and whether it may be overwritten.
+fn path_of(agents: &Agents, id: u64) -> Result<(PathBuf, bool)> {
+    let calls = lock(&agents.calls);
+    let call = calls.waiting.get(&id).ok_or_else(|| Error::Denied("The call is over".into()))?;
+    match &call.path {
+        Some(path) if path.is_absolute() => Ok((path.clone(), call.overwrite)),
+        _ => Err(Error::Denied("path must be absolute".into())),
+    }
+}
+
+#[tauri::command(async)]
+pub fn agent_read_file(agents: State<Agents>, id: u64) -> Result<String> {
+    let (path, _) = path_of(&agents, id)?;
+    fs::read_to_string(&path).map_err(|e| Error::Io(format!("{}: {e}", path.display())))
+}
+
+#[tauri::command(async)]
+pub fn agent_write_file(agents: State<Agents>, id: u64, content: String) -> Result<()> {
+    let (path, overwrite) = path_of(&agents, id)?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true);
+    if overwrite { options.create(true).truncate(true) } else { options.create_new(true) };
+    options.open(&path).and_then(|mut file| file.write_all(content.as_bytes())).map_err(|e| {
+        let hint = if e.kind() == io::ErrorKind::AlreadyExists { "; overwrite: true replaces it" } else { "" };
+        Error::Io(format!("{}: {e}{hint}", path.display()))
+    })
+}
+
+#[tauri::command(async)]
+pub fn agent_open_folder(agents: State<Agents>, folder: State<Folder>, id: u64) -> Result<()> {
+    folder.set(&path_of(&agents, id)?.0)
 }
 
 /// Lets the user look at a step. Timers in the page are not reliable, see `web/agent.jsx`.

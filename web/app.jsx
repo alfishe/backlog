@@ -59,6 +59,7 @@ function App() {
   const [loadError, setLoadError]   = useStateMain(null); // message; saving is off while set
   const [archiveData, setArchiveData] = useStateMain({ entries: [], history: [] });
   const [agentAccess, setAgentAccess] = useStateMain(null); // only in the desktop app
+  const [build, setBuild]           = useStateMain(null); // version, commit and time; desktop only
   const [shown, setShown]           = useStateMain(null); // items an agent points at: { ids, at }
 
   const TWEAK_DEFAULTS = { accent_hue: 35, density: 'comfortable', show_ids: false, paper_texture: true, status_style: 'color', sort_mode: 'priority', theme: 'system', agent_mode: 'visible' };
@@ -113,6 +114,7 @@ function App() {
         const mode = await Storage.detect();
         setStorageMode(mode);
         await Storage.backend?.onClosing?.(handleClosing);
+        Storage.backend?.buildInfo?.().then(setBuild, e => console.error(e));
         // The app works without agents, too.
         Storage.backend?.onAgentCall?.(createAgent(() => agentAppRef.current))
           .then(setAgentAccess, e => console.error(e));
@@ -192,11 +194,22 @@ function App() {
     });
   });
 
-  const handleRetryLoad = async () => {
+  const reload = async () => {
     setIsLoading(true); // hides the old data: an edit made there now would be lost
     try { await loadBacklog(); }
-    catch (e) { setLoadError(e.message); }
+    catch (e) { setLoadError(e.message); throw e; }
     finally { setIsLoading(false); }
+  };
+  const handleRetryLoad = () => reload().catch(() => {}); // the page shows the error
+
+  // Throws if the folder cannot be opened, or if its backlog cannot be loaded.
+  const openFolder = async (open) => {
+    await Storage.connect(open);
+    setNeedsConnect(false);
+    setArchiveData({ entries: [], history: [] });
+    try { await reload(); }
+    catch (e) { throw Object.assign(e, { opened: true }); }
+    if (view === 'admin') loadArchive();
   };
 
   // ---- Connect to backlog.md (user-triggered, called from the connect banner) ----
@@ -205,16 +218,8 @@ function App() {
       showToast('Wait until your changes are saved', 'warn');
       return;
     }
-    try {
-      await Storage.connect();
-    } catch (e) {
-      showToast('Connect failed: ' + e.message, 'err');
-      return;
-    }
-    setNeedsConnect(false);
-    setArchiveData({ entries: [], history: [] });
-    await handleRetryLoad();
-    if (view === 'admin') loadArchive();
+    try { await openFolder(); }
+    catch (e) { if (!e.opened) showToast('Connect failed: ' + e.message, 'err'); }
   };
 
   // ---- Real async save ----
@@ -343,8 +348,9 @@ function App() {
     detail:  <span className="muted">If you keep yours, the version on disk is saved to backups first.</span>,
     alternative: { label: 'Load from disk', onClick: () => { setConfirm(null); handleRetryLoad(); } },
     confirmLabel: 'Keep mine',
-    onConfirm: () => { setConfirm(null); triggerSave('Saved', { force: true }); },
+    onConfirm: keepMine,
   });
+  const keepMine = () => { setConfirm(null); triggerSave('Saved', { force: true }); };
 
   // Change the tree, add rows to the history (oldest first), and save.
   // `change` gets the entries and returns the new ones; the same ones mean no change.
@@ -526,6 +532,11 @@ function App() {
     });
   };
 
+  const compactHistory = () => {
+    setData(d => ({ ...d, history: d.history.slice(0, 200) }));
+    triggerSave('History compacted');
+  };
+
   // ---- Import entries from parsed content ----
   const handleImport = ({ entries, history }) => {
     assignIds(entries); // a JSON export can hold IDs from another session
@@ -550,9 +561,19 @@ function App() {
     }
   };
 
-  // Load archive when switching to admin view
+  // Saves add backups, and their list is only needed there.
+  const refreshBackups = async () => {
+    const backups = await Storage.listBackups();
+    setData(d => ({ ...d, backups, health: {
+      ...d.health, lastBackup: backups[0]?.timestamp || null, backupCount: backups.length,
+      backupDirSize: backups.reduce((sum, b) => sum + (b.size || 0), 0),
+    } }));
+  };
+
   useEffectMain(() => {
-    if (view === 'admin') loadArchive();
+    if (view !== 'admin') return;
+    loadArchive();
+    if (Storage.mode !== 'local') refreshBackups().catch(e => console.error(e));
   }, [view]);
 
   // Archive or restore. Both files are read again first, so that nothing is written
@@ -653,13 +674,11 @@ function App() {
     ReactDOM.flushSync(() => setItemDialog(null));
     return finished;
   };
-  const playQuestion = async (items) => {
+  const playQuestion = async (question) => {
     const finished = await new Promise(done => {
       ReactDOM.flushSync(() => setConfirm({
         eyebrow: 'An agent is working',
-        title:   `Delete ${plural(items.length)}?`,
-        message: items.slice(0, 5).map(it => it.title).join(', ') + (items.length > 5 ? ', …' : ''),
-        confirmLabel: 'Delete', danger: true,
+        ...question,
         onCancel:  () => done(false),
         onConfirm: () => done(true),
       }));
@@ -671,15 +690,19 @@ function App() {
 
   agentAppRef.current = {
     data: () => latestData.current, dirty: () => isDirtyRef.current,
-    view, filters, rows, tweaks, saveState, settled: shownFilters === filters,
+    view, filters, rows, tweaks, saveState, build, settled: shownFilters === filters && !isLoading,
     open: {
       dialog:   itemDialog && { mode: itemDialog.mode, itemId: itemDialog.itemId || itemDialog.parentId },
       question: !!confirm || importExportOpen,
       conflict: !!confirm?.conflict,
     },
     notReady: () => isLoading ? 'the backlog is being loaded; try again in a second'
-      : needsConnect ? 'no backlog is open: the user has to choose a folder in the app first'
-      : loadError ? `the backlog could not be loaded: ${loadError}` : null,
+      : needsConnect ? 'no backlog is open: the user can choose a folder in the app, or use app.set_folder'
+      : loadError ? `the backlog could not be loaded: ${loadError}. data.resolve {"keep":"disk"} tries again` : null,
+    hasData: !needsConnect && !loadError,
+    openFolder, keepMine, compactHistory, import: handleImport,
+    loadFromDisk: () => { setConfirm(null); return reload(); },
+    forceSave: () => triggerSave('Saved by an agent'),
     typing: () => Date.now() - searchedAtRef.current < 3000,
     edit, saveAll, show: showItems, playDialog, playQuestion,
     renameExpanded: (ids) => setExpandedMap(m => {
@@ -689,11 +712,9 @@ function App() {
     }),
     loadArchive: readArchive, archive: archiveItems, restore: restoreItems,
     listBackups: () => Storage.listBackups(), restoreBackup,
-    set: ({ page, theme, sort, mode, filters, expanded }) => ReactDOM.flushSync(() => {
+    set: ({ page, settings, filters, expanded }) => ReactDOM.flushSync(() => {
       if (page)    setView(page);
-      if (theme)   setTweak('theme', theme);
-      if (sort)    setTweak('sort_mode', sort);
-      if (mode)    setTweak('agent_mode', mode);
+      if (Object.keys(settings).length) setTweak(settings);
       if (filters) setFilters(f => ({ ...f, ...filters }));
       if (Object.keys(expanded).length) setExpandedMap(m => ({ ...m, ...expanded }));
     }),
@@ -873,10 +894,7 @@ function App() {
           onClose={() => setView('backlog')}
           onForceSave={() => triggerSave('Force-saved')}
           onForceBackup={() => triggerSave('Force-backed up')}
-          onCompact={() => {
-            setData(d => ({ ...d, history: d.history.slice(0, 200) }));
-            triggerSave('History compacted');
-          }}
+          onCompact={compactHistory}
           onRestore={handleRestore}
           onChangeFolder={storageMode === 'desktop' ? handleConnect : null}
           onDownloadBackup={async (name) => {
@@ -898,6 +916,8 @@ function App() {
           onViewItem={(item) => setItemDialog({ mode: 'view', initial: item })}
         />
       )}
+
+      {build && <StatusBar build={build}/>}
 
       {itemDialog && <ItemDialog
         key={(itemDialog.play ? 'play-' : '') + (itemDialog.itemId || itemDialog.parentId || itemDialog.mode)}
@@ -1033,6 +1053,18 @@ function ViewChips({ filters, setFilters }) {
   );
 }
 
+// ----- Status bar (desktop app) -----
+function StatusBar({ build }) {
+  const changed = build.commit.endsWith('+');
+  return (
+    <footer className="status-bar">
+      <span>Version {build.version}</span>
+      {build.commit && <span title={changed ? 'Built with changes that were not committed' : 'Commit'}>{build.commit}</span>}
+      <span>Built {new Date(build.built * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</span>
+    </footer>
+  );
+}
+
 // ----- Header -----
 const THEME_CYCLE = { system: 'light', light: 'dark', dark: 'system' };
 const THEME_META  = { system: { icon: 'monitor', label: 'System' }, light: { icon: 'sun', label: 'Light' }, dark: { icon: 'moon', label: 'Dark' } };
@@ -1084,8 +1116,6 @@ function Header({ view, setView, saveState, saveLabel, storageMode, searchValue,
 }
 
 // ----- Import / Export dialog -----
-const PREVIEW_LENGTH = 100000; // characters
-
 function ImportExportDialog({ open, data, storageMode, onClose, onImport, showToast }) {
   const { useState: useStateD, useEffect: useEffectD, useRef: useRefD } = React;
   const [tab, setTab]         = useStateD('md');
@@ -1097,7 +1127,7 @@ function ImportExportDialog({ open, data, storageMode, onClose, onImport, showTo
   useEffectD(() => {
     if (!open || !data) return;
     let cancelled = false;
-    Parser.serialize({ entries: data.entries, history: data.history })
+    exportText(data, 'md')
       .then(md => { if (!cancelled) setMdContent(md); })
       .catch(() => {});
     return () => { cancelled = true; };
@@ -1136,16 +1166,7 @@ function ImportExportDialog({ open, data, storageMode, onClose, onImport, showTo
     if (!file) return;
     e.target.value = '';
     try {
-      const text = await file.text();
-      let entries, history;
-      if (file.name.endsWith('.json')) {
-        ({ entries, history } = JSON.parse(text));
-      } else {
-        ({ entries, history } = await Parser.parse(text));
-      }
-      // Importing replaces the whole backlog, so never do it with nothing.
-      if (!Array.isArray(entries) || !entries.length) throw new Error(`no items found in ${file.name}`);
-      onImport({ entries, history });
+      onImport(await readImport(await file.text(), file.name.endsWith('.json') ? 'json' : 'md', file.name));
     } catch (err) {
       showToast('Import failed: ' + err.message, 'err');
     }

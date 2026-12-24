@@ -77,6 +77,8 @@ node --test src-tauri/e2e/app.test.js   # E2E_HIDDEN=1 keeps the windows hidden
 | E6 | Reorder by drag and drop and by keyboard, including rows that start off screen |
 | E7 | Hostile text in an item runs no script, and the page cannot leave the app |
 | E8 | A second start focuses the first window |
+| E10 | Editing a text by hand changes nothing else in it: lists, code, tables, links; 300 random texts |
+| E9 | The status bar shows version, commit and time of the build, on both pages |
 
 System dialogs cannot be driven reliably, so test builds take the folder from an
 environment variable, export to a test folder, and write opened links to a file.

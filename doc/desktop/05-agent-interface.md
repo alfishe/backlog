@@ -66,17 +66,28 @@ sequenceDiagram
 | `items.edit` | Change any fields of one or more items |
 | `items.move` | Change the order or the parent |
 | `items.delete` | Delete items with their children |
-| `archive.find`, `archive.add`, `archive.restore` | Search the archive, archive, restore |
+| `archive.find`, `archive.get`, `archive.add`, `archive.restore` | Search the archive, read an item, archive, restore |
 | `view.get` | What is on screen: page, filters, sorting, expanded rows, open dialog |
-| `view.set` | Change those, the theme, and the mode (`visible` or `quiet`) |
+| `view.set` | Change those, the look (theme, status icons, density, accent, paper), and the mode (`visible` or `quiet`) |
 | `view.show` | Expand the parents, scroll to an item and mark it |
 | `history.list`, `backups.list`, `backups.restore` | As on the Admin page |
-| `app.info` | Version, folder, number of items, unsaved changes |
+| `stats.get` | The numbers and the chart of the Admin page, for each range |
+| `data.export` | The backlog as Markdown or JSON, or a backup; as text or to a file |
+| `data.import` | Replace all items, from text or a file |
+| `data.save`, `data.compact_history` | As on the Admin page |
+| `data.resolve` | Answer the question after a conflict, or load the file again |
+| `app.set_folder` | Open the backlog in another folder |
+| `app.open_link` | Open a web or mail link |
+| `app.info` | Version and commit, folder, sizes, number of items, unsaved changes |
 
 - A change answers only after the file is saved. If saving fails, the answer is that error.
 - IDs come from the title and parent. Moving changes them at once, renaming when the file is loaded
   again. Each answer has the current ones, and an unknown ID gets an error that says to search again.
-- An agent cannot choose another data folder, export to a path, or open links.
+- **Files:** `data.export`, `data.import` and `app.set_folder` take an absolute path. An existing file
+  is only replaced with `overwrite`. The page never names a path: it can only ask Rust to use the one
+  from a running call, so hostile text in an item still cannot reach other files.
+- `app.set_folder` and `data.resolve` also work when no backlog is loaded.
+- **Left out on purpose:** turning agent access on or off. That switch belongs to the person.
 
 `visible` plays one item at a time in the dialog. Changes to several items at once only scroll to
 them and mark them. While an agent works in the dialog, it says so, its fields are locked, and Escape
@@ -88,7 +99,8 @@ stops the change. While the window is hidden or covered, there are no pauses.
 |-----------|----------|
 | A dialog of the person is open | `visible` changes answer `busy`; `quiet` ones work, except for the item being edited and moving, deleting or archiving something above it |
 | The person typed a search in the last 3 seconds | `view.set` with a filter answers `busy` |
-| The file changed on disk | The usual question appears; the call answers `busy` and says why |
+| A dialog is open, and the call replaces everything (import, restore, folder) | `busy` in both modes |
+| The file changed on disk | The usual question appears; the call answers `busy` and says why. The agent can answer it with `data.resolve`; the other version stays in `backups/` if mine is kept |
 | Several calls at once | They run one after another |
 | The page does not answer | `timeout` after 30 seconds; the change may still happen |
 
@@ -134,6 +146,7 @@ All of it is done. The tests are in `src-tauri/agent/src`, `web/test/agent.test.
 | G54 | `visible` | A5: both modes give the same file; the dialog is really seen |
 | G55 | Behavior while the person is working | A6: each row of section 4 |
 | G56 | Bridge in the packages, commands and switch on the Admin page | A7: works right after installing; off means no open port; B3 also calls the bridge |
+| G58 | Everything else the UI offers: look, statistics, export, import, history, conflicts, folder, links | A8; A3 sets every status, field and kind of text at every level |
 | G57 | Agent calls in the random-operation and long runs | M4 and M5 with an agent working in parallel |
 
 Budgets: both tools under 3 KB, a `quiet` change under 1 s with 10,000 items including the save,
@@ -144,9 +157,10 @@ save. The first call to a window that has been hidden for 90 seconds takes about
 macOS puts its page to sleep. The same can happen during a call, so the app wakes the page every
 half second while an agent waits.
 
-Memory: 114,000 `quiet` calls in 8 minutes on Linux with 100 items stayed flat (294 to 298 MB). The
-30-minute runs with 10,000 items and an agent (M5) were too short to tell: garbage collection moves
-memory by hundreds of megabytes. A 90-minute run is still to be evaluated.
+Memory: 114,000 `quiet` calls in 8 minutes on Linux with 100 items stayed flat (294 to 298 MB). With
+10,000 items and an agent (M5), 90 minutes on Linux (723 cycles) went from 755 to 589 MB, and 30 minutes
+on a Mac from 259 to 252 MB. On Linux, garbage collection moves memory between 0.6 and 2.1 GB, so
+runs of 30 minutes are too short to tell there.
 
 First use by an agent found and fixed: idle connections that blocked other agents for seconds, calls
 that hung because macOS had put the page to sleep, the Admin page growing wider than the

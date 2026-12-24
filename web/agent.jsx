@@ -172,6 +172,7 @@ function toFilters(args) {
   if (args.priority !== undefined) filters.priorities = args.priority;
   if (args.tags !== undefined)     filters.tags       = args.tags;
   if (args.due !== undefined)      filters.dueRange   = args.due;
+  if (args.scope !== undefined)    filters.scope      = args.scope;
   return filters;
 }
 
@@ -199,6 +200,17 @@ function findItems(entries, args, byPriority) {
   return { total, items };
 }
 
+// Settings by the name agents use, and the app's own name.
+const SETTINGS = {
+  mode: 'agent_mode', sort: 'sort_mode', theme: 'theme', status_icons: 'status_style',
+  density: 'density', accent_hue: 'accent_hue', paper_texture: 'paper_texture',
+};
+
+const subItems = (list) => (list || []).map(c => ({ ...brief(c), ...(c.children?.length && { children: subItems(c.children) }) }));
+
+// These work without a loaded backlog: they are the way to get one.
+const WITHOUT_DATA = ['app.set_folder', 'data.resolve'];
+
 // ---- The methods ----
 // `app()` gives the current state and actions of the App component.
 function agentMethods(app) {
@@ -220,6 +232,28 @@ function agentMethods(app) {
     if (edited && (ids.includes(edited) || (below && (parentsOf(entries(), edited) || []).some(p => ids.includes(p.id))))) {
       throw agentError('busy', 'the user is editing this item');
     }
+  };
+
+  // For changes that replace everything: a dialog would lose its item, in either mode.
+  const mayReplace = () => {
+    mayChange();
+    if (app().open.dialog || app().open.question) throw agentError('busy', 'the user has a dialog open; try again later');
+  };
+
+  // Show a question for a moment. The user can stop the agent there.
+  const ask = async (title, message, confirmLabel, danger = true) => {
+    if (!visible()) return;
+    if (!(await app().playQuestion({ title, message, confirmLabel, danger }))) throw agentError('busy', 'the user cancelled, so nothing was changed');
+  };
+
+  // Files that the agent names. `call` tells the app which path that was.
+  const file = async (work) => {
+    try { return await work; }
+    catch (e) { throw e.opened ? agentError('internal', `The folder is open now, but: ${e.message}`) : invalid(e.message); }
+  };
+
+  const needBackup = async (name) => {
+    if (!(await app().listBackups()).some(b => b.name === name)) throw agentError('not_found', `no backup ${name}; backups.list has the names`);
   };
 
   const saved = async () => {
@@ -247,10 +281,9 @@ function agentMethods(app) {
 
     'items.get': ({ id }) => {
       const it = need(id);
-      const tree = (list) => list.map(c => ({ ...brief(c), ...(c.children?.length && { children: tree(c.children) }) }));
       const { has_body, ...rest } = brief(it, pathOf(id));
       return {
-        ...rest, body: it.body || '', children: tree(it.children || []),
+        ...rest, body: it.body || '', children: subItems(it.children),
         history: app().data().history.filter(h => h.itemId === id).slice(0, 20)
           .map(({ timestamp, action, details }) => ({ timestamp, action, details })),
       };
@@ -331,7 +364,9 @@ function agentMethods(app) {
       if (visible()) {
         await show(ids);
         mayChange();
-        if (!(await app().playQuestion(topmost(entries(), ids)))) throw agentError('busy', 'the user cancelled, so nothing was deleted');
+        const items = topmost(entries(), ids);
+        await ask(`Delete ${items.length} item${items.length > 1 ? 's' : ''}?`,
+          items.slice(0, 5).map(it => it.title).join(', ') + (items.length > 5 ? ', …' : ''), 'Delete');
       }
       const items = topmost(entries(), ids);
       app().edit(all => items.reduce((list, it) => removeItem(list, it.id), all),
@@ -349,6 +384,13 @@ function agentMethods(app) {
         if (++total <= limit) items.push({ ...brief(it), archived: it.archived, ...(depth && { inside_archived_item: true }) });
       });
       return { total, items };
+    },
+
+    'archive.get': async ({ id }) => {
+      const it = findItem(await app().loadArchive(), id);
+      if (!it) throw agentError('not_found', `no item ${id} in the archive; look it up with archive.find`);
+      const { has_body, ...rest } = brief(it);
+      return { ...rest, archived: it.archived, body: it.body || '', children: subItems(it.children) };
     },
 
     'archive.add': async ({ ids }) => {
@@ -383,8 +425,8 @@ function agentMethods(app) {
       }).map(row => row.dataset.id);
       const byId = new Map(rows.map(r => [r.item.id, r]));
       return {
-        page: view, mode: tweaks.agent_mode, sort: tweaks.sort_mode, theme: tweaks.theme,
-        filters: { query: filters.text, status: filters.statuses, priority: filters.priorities, tags: filters.tags, due: filters.dueRange },
+        page: view, ...Object.fromEntries(Object.entries(SETTINGS).map(([name, key]) => [name, tweaks[key]])),
+        filters: { query: filters.text, status: filters.statuses, priority: filters.priorities, tags: filters.tags, due: filters.dueRange, scope: filters.scope },
         dialog: open.dialog ? { kind: open.dialog.mode, id: open.dialog.itemId } : open.question ? { kind: 'question' } : null,
         rows: rows.length,
         on_screen: onScreen.map(id => byId.get(id)).filter(Boolean)
@@ -406,7 +448,8 @@ function agentMethods(app) {
         for (const id of list || []) if (id !== 'all') { need(id); change[id] = open; }
       }
       app().set({
-        page: args.page, theme: args.theme, sort: args.sort, mode: args.mode, expanded: change,
+        page: args.page, expanded: change,
+        settings: Object.fromEntries(Object.entries(SETTINGS).filter(([name]) => args[name] !== undefined).map(([name, key]) => [key, args[name]])),
         filters: args.clear_filters ? { ...NO_FILTERS, ...filters } : Object.keys(filters).length ? filters : undefined,
       });
       await settled();
@@ -433,19 +476,107 @@ function agentMethods(app) {
     },
 
     'backups.restore': async ({ name }) => {
-      mayChange();
-      const list = await app().listBackups();
-      if (!list.some(b => b.name === name)) throw agentError('not_found', `no backup ${name}; backups.list has the names`);
+      mayReplace();
+      await needBackup(name);
+      await ask('Restore this backup?', name, 'Restore', false);
       await saved(); // unsaved edits would be missing in the backup of the current version
       await app().restoreBackup(name);
       return { restored: name, items: countAll(entries()) };
     },
 
-    'app.info': () => {
-      const { saveState, dirty } = app();
+    'stats.get': ({ range = 'week' }) => {
+      const { stats, history } = app().data();
+      const { labels, series, kpis } = computeRangeStats(range, stats, history);
+      const value = (k) => ({ value: k.value, change: k.delta });
       return {
+        range, created: value(kpis.created), done: value(kpis.completed), done_per_week: value(kpis.throughput),
+        completion_rate: value(kpis.rate), days_in_progress: stats.avgInProgressDays, most_active: stats.mostActiveProject,
+        chart: labels.map((label, i) => ({ label, ...Object.fromEntries(Object.entries(series).map(([k, list]) => [k, list[i]]).filter(([, n]) => n)) })),
+      };
+    },
+
+    'data.export': async ({ format = 'md', backup, path }, call) => {
+      if (backup) await needBackup(backup);
+      const text = backup ? await Storage.readBackup(backup) : await exportText(app().data(), format);
+      if (path !== undefined) {
+        await file(Storage.backend.agentWriteFile(call, text));
+        return { path, characters: text.length };
+      }
+      if (text.length > PREVIEW_LENGTH) throw agentError('too_large', `${text.length} characters; give a path to write it to a file`);
+      return { text };
+    },
+
+    'data.import': async ({ format = 'md', text, path }, call) => {
+      mayReplace();
+      if ((text === undefined) === (path === undefined)) throw invalid('give either text or path');
+      const content = path === undefined ? text : await file(Storage.backend.agentReadFile(call));
+      const data = await file(readImport(content, format, path ?? 'the text'));
+      const count = countAll(data.entries);
+      await ask('Replace the whole backlog?', `${count} imported items replace the ${countAll(entries())} items here.`, 'Import');
+      app().import(data);
+      await saved();
+      return { items: count };
+    },
+
+    'data.save': async () => {
+      mayChange();
+      app().forceSave();
+      await saved();
+      const list = await app().listBackups();
+      return { saved: true, backups: list.length, newest_backup: list[0]?.name };
+    },
+
+    'data.compact_history': async () => {
+      mayChange();
+      const before = app().data().history.length;
+      await ask('Compact the history?', `Only the latest 200 of ${before} rows stay.`, 'Compact');
+      app().compactHistory();
+      await saved();
+      return { before, after: app().data().history.length };
+    },
+
+    'data.resolve': async ({ keep }) => {
+      const { open, hasData } = app();
+      if (open.dialog || (open.question && !open.conflict)) throw agentError('busy', 'the user has a dialog open; try again later');
+      if (keep === 'mine') {
+        if (!open.conflict) throw invalid('there is no conflict; keep "mine" only answers that question');
+        app().keepMine();
+        await saved();
+      } else {
+        if (hasData && !open.conflict) await saved();
+        try { await app().loadFromDisk(); }
+        catch (e) { throw agentError('internal', `The backlog could not be loaded: ${e.message}`); }
+        finally { await settled(); }
+      }
+      return { kept: keep, items: countAll(entries()) };
+    },
+
+    'app.set_folder': async ({ path }, call) => {
+      mayReplace();
+      if (app().hasData) await saved();
+      await ask('Open another folder?', path, 'Open', false);
+      try { await file(app().openFolder(() => Storage.backend.agentOpenFolder(call))); }
+      finally { await settled(); }
+      return { file: app().data().health.masterPath, items: countAll(entries()) };
+    },
+
+    'app.open_link': async ({ url }) => {
+      const link = externalUrl(url);
+      if (!link) throw invalid('only web and mail links can be opened');
+      await Storage.openExternal(link);
+      return { opened: link };
+    },
+
+    'app.info': async () => {
+      const { saveState, dirty, build } = app();
+      const { health } = app().data();
+      const files = await Storage.getHealthInfo();
+      return {
+        version: build?.version, commit: build?.commit,
         file: app().data().health.masterPath, items: countAll(entries()), by_status: countByStatus(entries()),
         tags: allTags(entries()).slice(0, 50), unsaved_changes: dirty(), last_saved: saveState.lastSaved,
+        integrity_ok: health.integrityOk, bytes: files.masterSize, archive_bytes: files.archiveSize,
+        backups_folder: files.backupsPath, history_rows: app().data().history.length,
       };
     },
   };
@@ -455,12 +586,13 @@ function agentMethods(app) {
 function createAgent(app) {
   const methods = agentMethods(app);
   let queue = Promise.resolve();
-  return (method, args) => {
+  return (method, args, call) => {
     const run = queue.then(async () => {
       if (!methods[method]) throw agentError('not_found', `no method ${method}`);
-      const problem = app().notReady();
+      const { settled, notReady } = app();
+      const problem = WITHOUT_DATA.includes(method) && settled ? null : notReady();
       if (problem) throw agentError('busy', problem);
-      return methods[method](args);
+      return methods[method](args, call);
     });
     queue = run.catch(() => {});
     return run;

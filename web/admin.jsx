@@ -461,6 +461,20 @@ function AppearanceCard({ tweaks, setTweak }) {
   );
 }
 
+function BackupPreview({ name }) {
+  const [text, setText] = useState('Loading…');
+  React.useEffect(() => { Storage.readBackup(name).then(setText, e => setText('Could not be read: ' + e.message)); }, []);
+  return (
+    <div className="backup-preview">
+      <div className="preview-head">
+        <span className="mono">{name}</span>
+        <span className="card-sub">read-only preview</span>
+      </div>
+      <pre className="preview-body">{text.slice(0, PREVIEW_LENGTH)}{text.length > PREVIEW_LENGTH && '\n\n… the preview ends here.'}</pre>
+    </div>
+  );
+}
+
 function AdminPage({ agents, data, onClose, history, tweaks, setTweak, onForceSave, onForceBackup, onCompact, onRestore, onChangeFolder, onDownloadBackup, archiveData, onArchiveItems, onRestoreItems, onViewItem }) {
   const [previewBackup, setPreviewBackup] = useState(null);
 
@@ -630,34 +644,7 @@ function AdminPage({ agents, data, onClose, history, tweaks, setTweak, onForceSa
             </tbody>
           </table>
 
-          {previewBackup && (
-            <div className="backup-preview">
-              <div className="preview-head">
-                <span className="mono">{previewBackup}</span>
-                <span className="card-sub">read-only preview</span>
-              </div>
-              <pre className="preview-body">{`# Backlog
-
-<!-- SECTION: ENTRIES -->
-
-## [P0] 🔥 Personal backlog app
-- [x] Markdown parser + integrity marker *(done: 2026-04-29)*
-  - [x] Tokenize three sections
-  - [x] SHA-256 over entries+history
-- [/] Tree renderer with parent-visibility filter *(due: 2026-05-04)*
-  - [ ] Expand / collapse animations
-  - [ ] Drag handle within priority group *(due: 2026-05-06)*
-- [!] File System Access API direct mode *(reason: Need to test on Edge — no machine yet)*
-…
-
-<!-- SECTION: HISTORY -->
-| Timestamp | Item ID | Action | Details |
-…
-
-<!-- SECTION: INTEGRITY -->
-<!-- saved: 2026-04-30T19:44:02Z | checksum: sha256:8a1c3e… | entries: 27 | history: 10 -->`}</pre>
-            </div>
-          )}
+          {previewBackup && <BackupPreview key={previewBackup} name={previewBackup}/>}
         </section>
 
         {/* Archive manager */}

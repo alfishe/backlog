@@ -198,6 +198,15 @@ input { font: inherit; color: inherit; }
 /* ---------- Main layout ---------- */
 .main { display: grid; grid-template-columns: 240px 1fr; flex: 1; min-height: 0; }
 
+/* ---------- Status bar ---------- */
+.status-bar {
+  flex-shrink: 0; margin-top: auto;
+  display: flex; justify-content: flex-end; gap: 18px;
+  padding: 4px 16px; border-top: 1px solid var(--rule);
+  font: 11px var(--font-mono); color: var(--ink-3); background: var(--paper);
+  user-select: text; -webkit-user-select: text;
+}
+
 /* ---------- Filter panel ---------- */
 .filter-panel {
   border-right: 1px solid var(--rule);
@@ -1295,7 +1304,7 @@ input { font: inherit; color: inherit; }
 
 /* ---------- Toast ---------- */
 .toast {
-  position: fixed; bottom: 24px; left: 50%;
+  position: fixed; bottom: 40px; left: 50%;
   transform: translateX(-50%);
   background: var(--ink); color: var(--bg);
   padding: 9px 16px; border-radius: 99px;

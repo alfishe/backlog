@@ -94,6 +94,20 @@ test('A3: random moves lose nothing, keep IDs unique, and are the same after loa
   assert.deepEqual(plain(shape(parsed.entries)), plain(shape(entries)));
 });
 
+test('A8: importing takes only what a file would keep', async () => {
+  const { readImport, exportText } = app;
+  const data = { entries: tree(item('A', { body: 'x', tags: ['t'], children: [item('B')] })), history: [], meta: {} };
+  for (const format of ['md', 'json']) {
+    const { entries } = await readImport(await exportText(data, format), format, 'f');
+    assert.deepEqual(plain(entries.map(it => [it.title, it.body, it.tags, it.children[0].title])), [['A', 'x', ['t'], 'B']]);
+  }
+  const { entries: [odd] } = await readImport('{"entries":[{"title":"A","evil":1,"children":[]}]}', 'json', 'f');
+  assert.equal(odd.evil, undefined);
+  assert.ok(Array.isArray(odd.tags));
+  for (const text of ['{}', 'null', '{"entries":[]}', '{"entries":5}', '[]', '{']) await assert.rejects(readImport(text, 'json', 'f'));
+  await assert.rejects(readImport('', 'md', 'f'), /no items/);
+});
+
 test('A3: finding gives pages, paths and only what is set', () => {
   const entries = tree(item('Low', { priority: 'P3' }), item('Work', { children: [item('Fix bug', { tags: ['ui'], body: 'x' }), item('Bug two', { status: 'done', progress: 100 })] }));
   const found = plain(findItems(entries, { query: 'BUG' }, false));

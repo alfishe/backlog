@@ -455,126 +455,219 @@ function ProgressGauge({ value, onClick, interactive = false, size = "sm" }) {
   );
 }
 
-// ---- Markdown ↔ HTML conversion (lightweight, no external deps) ----
+// ---- Markdown and the HTML of the text editor ----
+// Text that nobody touched has to survive HTML and back: the editor converts all of it after
+// each key. What has no HTML form here, such as "> quote", stays plain text.
 const MarkdownUtils = {
-  // Convert markdown to HTML for rendering in editor
   toHtml(md) {
     if (!md) return '';
-    let html = md;
+    // Quotes too: link and image addresses end up inside attributes.
+    const lines = md.replace(/\r\n?/g, '\n').replace(/\0/g, '')
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').split('\n');
+    let html = '', i = 0;
+    const isRow  = (line) => /^\|.*\|\s*$/.test(line || '');
+    const isRule = (line) => /^\|[-:| ]*-[-:| ]*\|\s*$/.test(line || '');
+    const fenceEnd = (at) => /^```[^`]*$/.test(lines[at]) ? lines.findIndex((line, j) => j > at && /^```\s*$/.test(line)) : -1;
+    const startsBlock = (at) => /^#{1,3} \S/.test(lines[at]) || LIST_LINE.test(lines[at]) || fenceEnd(at) > 0
+      || (isRow(lines[at]) && isRule(lines[at + 1]));
 
-    // Escape HTML entities first
-    // (quotes too: link and image addresses end up inside attributes)
-    html = html.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-
-    // Code blocks (``` ... ```) - must be before inline code
-    html = html.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) =>
-      `<pre class="rte-code-block" data-lang="${lang}"><code>${code.trim()}</code></pre>`);
-
-    // Tables
-    html = html.replace(/^\|(.+)\|\s*\n\|[-:| ]+\|\s*\n((?:\|.+\|\s*\n?)+)/gm, (_, header, body) => {
-      const headers = header.split('|').map(c => c.trim()).filter(Boolean);
-      const rows = body.trim().split('\n').map(row =>
-        row.split('|').map(c => c.trim()).filter(Boolean)
-      );
-      return `<table class="rte-table"><thead><tr>${headers.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
-    });
-
-    // Images (base64 or URL)
-    html = html.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '<img src="$2" alt="$1" class="rte-img">');
-
-    // Links
-    html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
-
-    // Bold **text** or __text__
-    html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-    html = html.replace(/__(.+?)__/g, '<strong>$1</strong>');
-
-    // Italic *text* or _text_ (not inside words)
-    html = html.replace(/(?<![*\w])\*([^*\n]+)\*(?![*\w])/g, '<em>$1</em>');
-    html = html.replace(/(?<![_\w])_([^_\n]+)_(?![_\w])/g, '<em>$1</em>');
-
-    // Inline code `code`
-    html = html.replace(/`([^`]+)`/g, '<code class="rte-inline-code">$1</code>');
-
-    // Headings
-    html = html.replace(/^### (.+)$/gm, '<h3>$1</h3>');
-    html = html.replace(/^## (.+)$/gm, '<h2>$1</h2>');
-    html = html.replace(/^# (.+)$/gm, '<h1>$1</h1>');
-
-    // Lists - unordered
-    html = html.replace(/^[-*] (.+)$/gm, '<li data-list="ul">$1</li>');
-    // Lists - ordered
-    html = html.replace(/^\d+\. (.+)$/gm, '<li data-list="ol">$1</li>');
-
-    // Wrap consecutive list items
-    html = html.replace(/((?:<li data-list="ul">.+<\/li>\s*)+)/g, '<ul>$1</ul>');
-    html = html.replace(/((?:<li data-list="ol">.+<\/li>\s*)+)/g, '<ol>$1</ol>');
-    html = html.replace(/ data-list="[uo]l"/g, '');
-
-    // Paragraphs - wrap remaining text blocks
-    html = html.split('\n\n').map(block => {
-      block = block.trim();
-      if (!block) return '';
-      if (/^<(h[1-3]|ul|ol|pre|table|p)/.test(block)) return block;
-      if (block.includes('<')) return block; // Already has HTML
-      return `<p>${block.replace(/\n/g, '<br>')}</p>`;
-    }).join('\n');
-
+    while (i < lines.length) {
+      if (!lines[i].trim()) { i++; continue; }
+      // Remember that there was no empty line before this block.
+      const tight = i > 0 && lines[i - 1].trim() ? ' data-tight="1"' : '';
+      const heading = lines[i].match(/^(#{1,3}) (.*\S)\s*$/);
+      const end = fenceEnd(i);
+      if (heading) {
+        const tag = `h${heading[1].length}`;
+        html += `<${tag}${tight}>${this._inline(heading[2])}</${tag}>`;
+        i++;
+      } else if (end > 0) {
+        html += `<pre class="rte-code-block" data-lang="${lines[i].slice(3).trim()}"${tight}><code>${lines.slice(i + 1, end).join('\n')}</code></pre>`;
+        i = end + 1;
+      } else if (isRow(lines[i]) && isRule(lines[i + 1])) {
+        const row = (line, tag) => `<tr>${splitRow(line).map(c => `<${tag}>${this._inline(c)}</${tag}>`).join('')}</tr>`;
+        html += `<table class="rte-table" data-rule="${lines[i + 1].trim()}"${tight}><thead>${row(lines[i], 'th')}</thead><tbody>`;
+        for (i += 2; isRow(lines[i]); i++) html += row(lines[i], 'td');
+        html += '</tbody></table>';
+      } else if (LIST_LINE.test(lines[i])) {
+        const first = i;
+        while (i < lines.length && (LIST_LINE.test(lines[i]) || (/^\s+\S/.test(lines[i]) && lines[i].trim()))) i++;
+        html += this._lists(lines.slice(first, i), tight);
+      } else {
+        const first = i++;
+        while (i < lines.length && lines[i].trim() && !startsBlock(i)) i++;
+        html += `<p${tight}>${this._inline(lines.slice(first, i).join('\n'))}</p>`;
+      }
+    }
     return html;
   },
 
-  // Convert HTML from editor back to markdown
+  // Lines of list items and of text that continues them.
+  _lists(lines, tight) {
+    const items = [];
+    for (const line of lines) {
+      const m = line.match(LIST_LINE);
+      if (m) items.push({ indent: m[1].replace(/\t/g, '    ').length, number: m[2].length > 1 ? parseInt(m[2]) : null, width: m[1].length + m[2].length + 1, text: m[3] });
+      else {
+        const last = items[items.length - 1];
+        last.text += '\n' + line.slice(Math.min(last.width, line.search(/\S/)));
+      }
+    }
+    let i = 0;
+    const list = (indent, extra) => {
+      let html = '';
+      while (i < items.length && items[i].indent >= indent) {
+        const { number } = items[i];
+        const tag = number === null ? 'ul' : 'ol';
+        html += `<${tag}${number > 1 || number === 0 ? ` start="${number}"` : ''}${extra}>`;
+        while (i < items.length && items[i].indent >= indent && (items[i].number === null) === (number === null)) {
+          const item = items[i++];
+          html += `<li>${this._inline(item.text)}`;
+          if (items[i]?.indent > item.indent) html += list(item.indent + 1, '');
+          html += '</li>';
+        }
+        html += `</${tag}>`;
+        extra = ' data-tight="1"'; // another kind of list follows at once
+      }
+      return html;
+    };
+    return list(0, tight);
+  },
+
+  _inline(text) {
+    // Finished pieces are put aside, so that nothing in code or addresses is taken for formatting.
+    const kept = [];
+    const keep = (html) => `\0${kept.push(html) - 1}\0`;
+    return text
+      .replace(/`([^`\n]+)`/g, (_, code) => keep(`<code class="rte-inline-code">${code}</code>`))
+      .replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_, alt, src) => keep(`<img src="${src}" alt="${alt}" class="rte-img">`))
+      .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, url) => keep(`<a href="${url}" target="_blank" rel="noopener">`) + label + keep('</a>'))
+      .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+      .replace(/(?<![_\w])__(.+?)__(?![_\w])/g, '<strong>$1</strong>')
+      .replace(/(?<![*\w])\*([^*\s](?:[^*\n]*[^*\s])?)\*(?![*\w])/g, '<em>$1</em>')
+      .replace(/(?<![_\w])_([^_\s](?:[^_\n]*[^_\s])?)_(?![_\w])/g, '<em>$1</em>')
+      .replace(/\n/g, '<br>')
+      .replace(/\0(\d+)\0/g, function restore(_, n) { return kept[n].replace(/\0(\d+)\0/g, restore); });
+  },
+
   toMarkdown(html) {
     if (!html) return '';
     const doc = new DOMParser().parseFromString(html, 'text/html');
-    return this._nodeToMd(doc.body).trim();
+    return this._blocks(doc.body).trimEnd();
   },
 
-  _nodeToMd(node) {
-    let md = '';
-    for (const child of node.childNodes) {
-      if (child.nodeType === Node.TEXT_NODE) {
-        md += child.textContent;
-      } else if (child.nodeType === Node.ELEMENT_NODE) {
-        const tag = child.tagName.toLowerCase();
-        const inner = this._nodeToMd(child);
-        switch (tag) {
-          case 'strong': case 'b': md += `**${inner}**`; break;
-          case 'em': case 'i': md += `*${inner}*`; break;
-          case 'code':
-            if (child.parentElement?.tagName === 'PRE') md += inner;
-            else md += `\`${inner}\``;
-            break;
-          case 'pre': md += `\`\`\`\n${inner}\n\`\`\`\n\n`; break;
-          case 'a': md += `[${inner}](${child.getAttribute('href') || ''})`; break;
-          case 'img': md += `![${child.getAttribute('alt') || ''}](${child.getAttribute('src') || ''})`; break;
-          case 'h1': md += `# ${inner}\n\n`; break;
-          case 'h2': md += `## ${inner}\n\n`; break;
-          case 'h3': md += `### ${inner}\n\n`; break;
-          case 'p': md += `${inner}\n\n`; break;
-          case 'br': md += '\n'; break;
-          case 'li': md += `- ${inner}\n`; break;
-          case 'ul': case 'ol': md += inner + '\n'; break;
-          case 'table': md += this._tableToMd(child) + '\n\n'; break;
-          case 'thead': case 'tbody': case 'tr': case 'th': case 'td': md += inner; break;
-          case 'div': md += inner + '\n'; break;
-          default: md += inner;
+  _isBlock: (node) => /^(P|DIV|H[1-6]|UL|OL|PRE|TABLE|BLOCKQUOTE|SECTION|ARTICLE)$/.test(node.nodeName),
+
+  _blocks(root) {
+    let md = '', last = null, run = '';
+    const add = (text, tag, tight) => {
+      if (!text.trim()) return;
+      // Two of a kind would become one without the empty line.
+      if (md) md += tight && tag !== last ? '\n' : '\n\n';
+      md += text;
+      last = tag;
+    };
+    const flush = (tight) => {
+      add(run.replace(/^\s*\n/, '').trimEnd().replace(/\n\s*\n(\s*\n)+/g, '\n\n'), 'P', tight);
+      run = '';
+    };
+    const walk = (parent) => {
+      for (const node of parent.childNodes) {
+        if (!this._isBlock(node)) { run += this._inlineMd(node); continue; }
+        const tag = node.nodeName, tight = !!node.dataset.tight;
+        if (tag === 'DIV' && ![...node.children].some(this._isBlock)) {
+          // Editors make one of these for each line.
+          if (run && !run.endsWith('\n')) run += '\n';
+          run += this._inlineMd(node).replace(/\n$/, '') + '\n';
+          continue;
         }
+        flush();
+        if (tag === 'UL' || tag === 'OL') add(this._listMd(node), tag, tight);
+        else if (tag === 'PRE') add('```' + (node.dataset.lang || '') + '\n' + this._codeText(node) + '\n```', tag, tight);
+        else if (tag === 'TABLE') add(this._tableMd(node), tag, tight);
+        else if (/^H/.test(tag)) {
+          const text = this._inlineMd(node).replace(/\s*\n\s*/g, ' ').trim();
+          if (text) add('#'.repeat(Math.min(3, tag[1])) + ' ' + text, tag, tight);
+        } else { walk(node); flush(tight); }
       }
-    }
+    };
+    walk(root);
+    flush();
     return md;
   },
 
-  _tableToMd(table) {
-    const rows = Array.from(table.querySelectorAll('tr'));
-    if (!rows.length) return '';
+  _listMd(list) {
     const lines = [];
-    rows.forEach((row, i) => {
-      const cells = Array.from(row.querySelectorAll('th, td')).map(c => c.textContent.trim());
-      lines.push('| ' + cells.join(' | ') + ' |');
-      if (i === 0) lines.push('|' + cells.map(() => '---').join('|') + '|');
-    });
-    return lines.join('\n');
+    let number = list.nodeName === 'OL' ? parseInt(list.getAttribute('start') ?? 1) || 0 : null;
+    let marker = '- ';
+    const indented = (text) => text.split('\n').map(line => ' '.repeat(marker.length) + line);
+    for (const node of list.childNodes) {
+      // Editors also put a nested list next to the items instead of into one.
+      if (/^[UO]L$/.test(node.nodeName)) { lines.push(...indented(this._listMd(node))); continue; }
+      if (node.nodeName !== 'LI') continue;
+      let text = '';
+      const below = [];
+      const walk = (parent) => {
+        for (const child of parent.childNodes) {
+          if (/^[UO]L$/.test(child.nodeName)) below.push(child);
+          else if (this._isBlock(child)) {
+            if (text && !text.endsWith('\n')) text += '\n';
+            if (child.nodeName === 'PRE') text += this._codeText(child); else walk(child);
+            text += '\n';
+          } else text += this._inlineMd(child);
+        }
+      };
+      walk(node);
+      text = text.trim().replace(/\n\s*\n/g, '\n');
+      if (!text && !below.length) continue;
+      if (number !== null) marker = `${number++}. `;
+      const [first, ...rest] = text.split('\n');
+      lines.push(marker + first, ...rest.flatMap(indented));
+      for (const child of below) lines.push(...indented(this._listMd(child)));
+    }
+    return lines.filter(line => line.trim()).join('\n');
+  },
+
+  _inlineMd(node) {
+    if (node.nodeType === Node.TEXT_NODE) return node.textContent.replace(/[ \t]*\n[ \t]*/g, ' ');
+    if (node.nodeType !== Node.ELEMENT_NODE) return '';
+    const inner = () => [...node.childNodes].map(child => this._inlineMd(child)).join('');
+    // Markers must touch the text: "** a**" is not bold.
+    const wrap = (mark) => inner().replace(/^(\s*)([^]*?)(\s*)$/, (_, before, text, after) => before + (text && mark + text + mark) + after);
+    switch (node.nodeName) {
+      case 'STRONG': case 'B': return wrap('**');
+      case 'EM': case 'I':     return wrap('*');
+      case 'CODE':             return node.textContent && `\`${node.textContent}\``;
+      case 'A':                return `[${inner()}](${node.getAttribute('href') || ''})`;
+      case 'IMG':              return `![${node.getAttribute('alt') || ''}](${node.getAttribute('src') || ''})`;
+      case 'BR':               return '\n';
+      default:                 return inner();
+    }
+  },
+
+  _codeText(node) {
+    let text = '';
+    (function walk(parent) {
+      for (const child of parent.childNodes) {
+        if (child.nodeName === 'BR') text += '\n';
+        else if (child.nodeType === Node.TEXT_NODE) text += child.textContent;
+        else {
+          if (child.nodeName === 'DIV' && text && !text.endsWith('\n')) text += '\n';
+          walk(child);
+        }
+      }
+    })(node);
+    return text.replace(/\n$/, '');
+  },
+
+  _tableMd(table) {
+    const rows = [...table.rows].map(row => [...row.cells].map(cell =>
+      this._inlineMd(cell).trim().replace(/\s*\n\s*/g, ' ').replace(/(?<!\\)\|/g, '\\|')));
+    if (!rows.length) return '';
+    const line = (cells) => `| ${cells.join(' | ')} |`;
+    const rule = table.dataset.rule; // holds the alignment
+    const fits = rule && splitRow(rule).length === rows[0].length;
+    return [line(rows[0]), fits ? rule : line(rows[0].map(() => '---')), ...rows.slice(1).map(line)].join('\n');
   },
 
   // Convert HTML to plain text
@@ -584,6 +677,9 @@ const MarkdownUtils = {
     return doc.body.textContent || '';
   }
 };
+
+const LIST_LINE = /^(\s*)([-*]|\d{1,9}\.) (.*\S.*)$/;
+const splitRow = (line) => line.trim().slice(1, -1).split(/(?<!\\)\|/).map(cell => cell.trim());
 
 // ---- Links ----
 // The full address of a web or mail link, or null for anything else. Item text can come

@@ -252,6 +252,12 @@ const ApiBackend = {
     return r.ok ? r.json() : { ok: false };
   },
 
+  async readBackup(name) {
+    const r = await fetch(`/api/backups/${encodeURIComponent(name)}`);
+    if (!r.ok) throw new Error(`The server answered ${r.status}`);
+    return r.text();
+  },
+
   async getHealthInfo() {
     try {
       const r = await fetch('/api/health');
@@ -416,12 +422,14 @@ const DirectBackend = {
     } catch { return []; }
   },
 
+  async readBackup(name) {
+    const dir = await this.dirHandle.getDirectoryHandle('backups');
+    return (await (await dir.getFileHandle(name)).getFile()).text();
+  },
+
   async restoreBackup(name) {
     try {
-      const dir  = await this.dirHandle.getDirectoryHandle('backups');
-      const h    = await dir.getFileHandle(name);
-      const text = await (await h.getFile()).text();
-      await this._writeFile('backlog.md', text);
+      await this._writeFile('backlog.md', await this.readBackup(name));
       return { ok: true };
     } catch (e) { return { ok: false, error: e.message }; }
   },
@@ -575,12 +583,15 @@ const BrowserStorageBackend = {
     }
   },
 
+  async readBackup(name) {
+    const backup = ((await this._get(this._BACKUPS_KEY)) || []).find(b => b.name === name);
+    if (!backup) throw new Error('Backup not found');
+    return backup.content;
+  },
+
   async restoreBackup(name) {
     try {
-      const backups = (await this._get(this._BACKUPS_KEY)) || [];
-      const backup = backups.find(b => b.name === name);
-      if (!backup) return { ok: false, error: 'Backup not found' };
-      await this._set(this._CONTENT_KEY, backup.content);
+      await this._set(this._CONTENT_KEY, await this.readBackup(name));
       return { ok: true };
     } catch (e) {
       return { ok: false, error: e.message };
@@ -698,6 +709,8 @@ const TauriBackend = {
     try { return await this._call('list_backups'); } catch { return []; }
   },
 
+  readBackup(name) { return this._call('read_backup', { name }); },
+
   async restoreBackup(name) {
     return this._saved(await this._call('restore_backup', { name }));
   },
@@ -711,6 +724,7 @@ const TauriBackend = {
   exportBackup(name)        { return this._call('export_backup', { name }); },
 
   openExternal(url)  { return this._call('open_external', { url }); },
+  buildInfo()        { return this._call('build_info'); },
   finishClose(close) { return this._call('finish_close', { close }); },
 
   // The window stays open until `save` answers. It resolves to true if it may close.
@@ -720,11 +734,11 @@ const TauriBackend = {
     });
   },
 
-  // `run(method, args)` carries out what an agent asks for. Resolves to how agents can connect.
+  // `run(method, args, call)` carries out what an agent asks for. Resolves to how agents can connect.
   async onAgentCall(run) {
     await window.__TAURI__.event.listen('agent', async ({ payload: { id, method, args } }) => {
       let result = null, error = null;
-      try { result = JSON.stringify(await run(method, JSON.parse(args))) ?? null; }
+      try { result = JSON.stringify(await run(method, JSON.parse(args), id)) ?? null; }
       catch (e) { error = { code: e.code ?? null, message: e.message }; }
       this._call('agent_answer', { id, result, error }).catch(e => console.error(e));
     });
@@ -732,6 +746,10 @@ const TauriBackend = {
   },
   setAgentAccess(enabled) { return this._call('set_agent_access', { enabled }); },
   pause(ms) { return this._call('pause', { ms }); },
+  // The file or folder that the agent named in this call.
+  agentReadFile(id)           { return this._call('agent_read_file', { id }); },
+  agentWriteFile(id, content) { return this._call('agent_write_file', { id, content }); },
+  agentOpenFolder(id)         { return this._call('agent_open_folder', { id }); },
   // For agents that listen for events.
   agentEvent(name, data)  { return this._call('agent_event', { name, data: JSON.stringify(data) }); },
 };
@@ -774,9 +792,9 @@ const Storage = {
   },
 
   // Let the user pick a folder. Call it from a user-gesture handler (button click).
-  connect() {
+  connect(open = () => this.backend.connect?.()) {
     return this._exclusive(async () => {
-      await this.backend.connect?.();
+      await open();
       this._seen = this._archiveSeen = null; // nothing from the new folder is loaded yet
     });
   },
@@ -871,6 +889,7 @@ const Storage = {
   },
 
   async listBackups()       { return this.backend?.listBackups()     ?? []; },
+  async readBackup(name)    { return this.backend.readBackup(name); },
   restoreBackup(name) {
     this._seenIsLast = false;
     return this._exclusive(() => this.backend.restoreBackup(name));
@@ -919,6 +938,24 @@ async function parseOrThrow(content, name) {
     }
   }
   return parsed;
+}
+
+// ---- Export and import ----
+const PREVIEW_LENGTH = 100000; // characters
+
+async function exportText({ entries, history, meta }, format) {
+  return format === 'json' ? JSON.stringify({ entries, history, meta }, null, 2) : Parser.serialize({ entries, history });
+}
+
+async function readImport(text, format, name) {
+  let parsed = format === 'json' ? JSON.parse(text) : await Parser.parse(text);
+  // Importing replaces the whole backlog, so never do it with nothing.
+  if (!Array.isArray(parsed?.entries) || !parsed.entries.length) throw new Error(`no items found in ${name}`);
+  // JSON can lack fields or hold wrong ones: take only what a file would keep.
+  if (format === 'json') {
+    parsed = await Parser.parse(await Parser.serialize({ entries: parsed.entries, history: parsed.history || [] }));
+  }
+  return { entries: parsed.entries, history: parsed.history };
 }
 
 // ---- SyncPoller — detect external file changes (5s interval) ----
@@ -1062,5 +1099,4 @@ Object.assign(window, {
   BrowserStorageBackend,
   Storage,
   SyncPoller,
-  buildDataFromStorage,
-});
+  buildDataFromStorage, exportText, readImport, PREVIEW_LENGTH });

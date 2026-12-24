@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const { App, until, sleep } = require('./driver');
-const { loadApp, item } = require('../../web/test/load');
+const { loadApp, item, random } = require('../../web/test/load');
 
 const { Parser } = loadApp();
 const markdown = (...entries) => Parser.serialize({ entries, history: [] });
@@ -21,6 +21,65 @@ describe('desktop app', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3 
     assert.equal(await app.hasExited(), 0);
     await app.start();
     await app.shows('Купить хлеб');
+  });
+
+  test('E10: the text editor keeps what nobody touched', async t => {
+    const texts = [
+      '**b** and *i*, 2 * 3 * 4, snake_case_name, a__b__c', '# H1\n\n## H2\n\n### H3\ntext at once\n\n#### small', 'Intro:\n- a\n- b\nafter',
+      '1. a\n2. b\n3. c', '3. three\n4. four', '- a\n  - b\n    - c\n  - d\n- e', '1. a\n   - b\n   - c\n2. d\n   1. e', '- a\n1. b',
+      '- [ ] open\n- [x] done', '- a\n  more of a\n- b', '- a\n\n- b', '1. a\n\n2. b',
+      '```js\nx = "1"\n\n  y **not bold**\n```', 'use `**code**` and `<b>`', 'one\ntwo\n\nthree\n\nfour',
+      '| A | B |\n| :--- | ---: |\n| **1** |  |\n|  | [t](https://example.com/a_b_c) |', '| a \\| b | c |\n|---|---|\n| 1 | 2 |',
+      '> quote\n> more', '---', '![i](data:image/png;base64,iVBORw0KGgo=) [**t**](https://example.com/__a__?b=1&c="2")', '<b>x</b> & &amp; "q"', 'Привет 確認 🎉',
+    ];
+    texts.push(texts.join('\n\n'));
+    const next = random(Number(process.env.SEED) || 5);
+    const pick = list => list[Math.floor(next() * list.length)];
+    for (let n = 0; n < 300; n++) texts.push(Array.from({ length: 1 + Math.floor(next() * 5) }, () => pick(texts.slice(0, 22))).join('\n\n'));
+    const app = await new App(t, 'editor', await backlog(item('Text', { body: '1. one\n2. two\n   - deep\n\nLast **line**' }))).start();
+    const changed = await app.run(texts => texts.map(text => [text, MarkdownUtils.toMarkdown(MarkdownUtils.toHtml(text))]).filter(([a, b]) => a !== b).slice(0, 3), texts);
+    assert.deepEqual(changed, []);
+
+    // HTML as editors and other programs make it.
+    const made = await app.run(list => list.map(html => MarkdownUtils.toMarkdown(html)), [
+      '<div>a</div><div><br></div><div>b</div>', 'a<div>b</div>', '<ul><li>a</li><ul><li>b</li></ul></ul>', '<ol><li><p>a</p></li><li><br></li><li>b<br></li></ol>',
+      '<p>a</p><p><br></p><p>b<b> c </b>d</p>', '<ul>\n  <li>a</li>\n  <li>b</li>\n</ul>\n', '<pre><code>a<br>b</code></pre><p><br></p>', '<p data-tight="1">a</p><p data-tight="1">b</p>',
+    ]);
+    assert.deepEqual(made, ['a\n\nb', 'a\nb', '- a\n  - b', '1. a\n2. b', 'a\n\nb **c** d', '- a\n- b', '```\na\nb\n```', 'a\n\nb']);
+
+    // For real: add a word at the end, save, look at the file.
+    await app.click('Edit item');
+    await app.find('.rte-editor strong');
+    await app.run(() => {
+      const editor = document.querySelector('.rte-editor');
+      editor.focus();
+      getSelection().selectAllChildren(editor);
+      getSelection().collapseToEnd();
+      document.execCommand('insertText', false, '!');
+    });
+    await app.click('Save changes');
+    const body = await until('saved', async () => {
+      const { body } = (await Parser.parse(app.read())).entries[0];
+      return body.includes('!') && body;
+    });
+    assert.ok(body.startsWith('1. one\n2. two\n   - deep\n\nLast **line'), body);
+  });
+
+  test('E9: the status bar shows version, commit and time of the build', async t => {
+    const app = await new App(t, 'statusbar', await backlog(...Array.from({ length: 60 }, (_, i) => item(`Item ${i}`)))).start();
+    const { version } = JSON.parse(fs.readFileSync(path.join(__dirname, '../tauri.conf.json'), 'utf8'));
+    for (const page of ['Backlog', 'Admin']) {
+      await app.click(page);
+      const bar = await app.run(() => {
+        const bar = document.querySelector('.status-bar'), box = bar.getBoundingClientRect();
+        return { text: bar.innerText, below: Math.abs(box.bottom - innerHeight) < 2 };
+      });
+      assert.ok(bar.below, `at the bottom on the page ${page}`);
+      assert.match(bar.text, /Version \d+\.\d+\.\d+/);
+      if (version) assert.ok(bar.text.includes(version));
+      assert.match(bar.text, /Built .*20\d\d/);
+      if (fs.existsSync(path.join(__dirname, '../../.git'))) assert.match(bar.text, /\b[0-9a-f]{7,}\b/);
+    }
   });
 
   test('E2: an edit made just before closing is saved', async t => {

@@ -63,6 +63,11 @@ pub fn restore_backup(folder: State<Folder>, name: String) -> Result<Saved> {
     folder.store()?.restore_backup(&name)
 }
 
+#[tauri::command(async)]
+pub fn read_backup(folder: State<Folder>, name: String) -> Result<String> {
+    folder.store()?.read_backup(&name)
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Health {
@@ -143,6 +148,24 @@ pub fn finish_close(app: AppHandle, webview: WebviewWindow, closing: State<Closi
     }
     window::show(&app);
     Ok(())
+}
+
+#[derive(Serialize)]
+pub struct BuildInfo {
+    version: &'static str,
+    commit: &'static str,
+    /// Seconds since 1970.
+    built: u64,
+}
+
+/// What the status bar shows.
+#[tauri::command]
+pub fn build_info() -> BuildInfo {
+    BuildInfo {
+        version: env!("CARGO_PKG_VERSION"),
+        commit: env!("BUILD_COMMIT"),
+        built: env!("BUILD_TIME").parse().unwrap_or(0),
+    }
 }
 
 #[cfg(test)]

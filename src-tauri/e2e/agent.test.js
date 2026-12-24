@@ -5,7 +5,7 @@ const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const { App, until, sleep, binary } = require('./driver');
-const { loadApp, item, random } = require('../../web/test/load');
+const { loadApp, item, plain, random } = require('../../web/test/load');
 
 const { Parser, walkTree } = loadApp();
 const backlog = async (...entries) => ({ 'backlog.md': await Parser.serialize({ entries, history: [] }) });
@@ -210,6 +210,150 @@ describe('agent access', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3
     const { items } = await app.agent('backups.restore', { name: oldest });
     assert.equal((await app.agent('app.info')).items, items);
     assert.ok((await app.agent('history.list')).rows.length <= 50);
+  });
+
+  test('A3: every status, field and kind of text can be set at every level', async t => {
+    const chain = item('L1', { children: [item('L2', { children: [item('L3', { children: [item('L4')] })] })] });
+    const app = await new App(t, 'agent-fields', await backlog(chain, item('Text'))).start();
+    const ids = Object.fromEntries((await app.agent('items.find')).items.map(it => [it.title, it.id]));
+    const inFile = async title => {
+      let found;
+      walkTree((await Parser.parse(app.read())).entries, it => { if (it.title === title) found = it; });
+      return found;
+    };
+    const set = async (title, fields) => {
+      await app.agent('items.edit', { ids: [ids[title]], ...fields });
+      const now = await inFile(title);
+      for (const [key, value] of Object.entries(fields)) assert.deepEqual(plain(now[key]), value || null, `${title}: ${key}`);
+    };
+    const statuses = ['open', 'in-progress', 'blocked', 'postponed', 'done', 'cancelled'];
+    for (const mode of ['quiet', 'visible']) {
+      await app.agent('view.set', { mode });
+      for (const title of mode === 'quiet' ? ['L1', 'L2', 'L3', 'L4'] : ['L4']) {
+        for (const from of statuses) for (const to of statuses) if (from !== to) {
+          await set(title, { status: from });
+          await set(title, { status: to });
+        }
+      }
+      for (const priority of ['P0', 'P1', 'P2', 'P3']) await set('L4', { priority });
+      await set('L4', { status: 'open' });
+      for (const progress of [25, 50, 75, 100]) await set('L4', { progress });
+      await set('Text', { due: '2030-02-03', tags: ['a', 'b'] });
+      await app.agent('items.edit', { ids: [ids.Text], due: '', tags: [] });
+      assert.deepEqual([(await inFile('Text')).due, plain((await inFile('Text')).tags)], [null, []]);
+      for (const body of [
+        '**b** and *i*', '# H1\n\n## H2\n\n### H3', '- a\n- b', '1. a\n2. b', '- a\n  - b', '[t](https://example.com/a)',
+        '```\nx = 1\n  y\n```', 'use `code`', '| A | B |\n| --- | --- |\n| 1 | 2 |', 'one\n\ntwo\nthree', 'Привет 確認 🎉',
+        '![i](data:image/png;base64,iVBORw0KGgo=)', '<b>x</b> & <script>1</script>', '',
+      ]) {
+        await set('Text', { body });
+        assert.equal((await app.agent('items.get', { id: ids.Text })).body, body);
+      }
+    }
+    for (const title of ['L4', 'L3', 'L2']) {
+      const { id: itemId } = (await app.agent('items.find', { query: title })).items.find(it => it.title === title);
+      const { archived: [there] } = await app.agent('archive.add', { ids: [itemId] });
+      assert.equal(await inFile(title), undefined);
+      const { restored: [back] } = await app.agent('archive.restore', { ids: [there.id] });
+      assert.equal(back.path.at(-1), `L${title[1] - 1}`);
+    }
+  });
+
+  test('A8: archive, look, numbers, export and import', async t => {
+    const app = await new App(t, 'agent-all', await backlog(item('One', { body: 'Some **text**', children: [item('Sub')] }), item('Two'))).start();
+    const rejects = (method, args, code, message) => assert.rejects(app.agent(method, args), e => e.code === code && message.test(e.message));
+    const { archived: [{ id: old }] } = await app.agent('archive.add', { ids: [await id(app, 'One')] });
+    const there = await app.agent('archive.get', { id: old });
+    assert.deepEqual([there.body, there.children[0].title], ['Some **text**', 'Sub']);
+    await rejects('archive.get', { id: 'nope' }, 'not_found', /archive\.find/);
+    await app.agent('archive.restore', { ids: [old] });
+
+    const look = { status_icons: 'emoji', density: 'compact', accent_hue: 200, paper_texture: false, theme: 'dark', scope: 'top' };
+    const now = await app.agent('view.set', look);
+    for (const key of ['status_icons', 'density', 'accent_hue', 'paper_texture', 'theme']) assert.equal(now[key], look[key], key);
+    assert.deepEqual([now.filters.scope, now.rows], ['top', 2]);
+    await app.agent('view.set', { expand: ['all'] });
+    assert.equal((await app.agent('view.get')).rows, 2);
+    assert.equal((await app.agent('view.set', { scope: 'all' })).rows, 3);
+    assert.deepEqual(await app.run(() => ({ ...document.documentElement.dataset }.density)), 'compact');
+
+    await app.agent('items.edit', { ids: [await id(app, 'Two')], status: 'done' });
+    const stats = await app.agent('stats.get', { range: '7d' });
+    assert.equal(stats.done.value, 1);
+    assert.equal(stats.chart.at(-1).done, 1);
+
+    const { text } = await app.agent('data.export');
+    assert.equal(withoutTimes(text), withoutTimes(app.read()));
+    const file = path.join(app.dir, 'Мой экспорт.json');
+    await app.agent('data.export', { format: 'json', path: file });
+    assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).entries.length, 2);
+    await rejects('data.export', { path: file }, 'invalid_argument', /overwrite/);
+    await rejects('data.export', { path: 'x.md' }, 'invalid_argument', /absolute/);
+    await app.agent('data.export', { path: file, overwrite: true });
+    assert.equal(withoutTimes(fs.readFileSync(file, 'utf8')), withoutTimes(app.read()));
+
+    const { newest_backup: backup } = await app.agent('data.save');
+    assert.ok((await app.agent('data.export', { backup })).text.includes('One'));
+    await app.click('Admin');
+    await app.click('Preview');
+    await until('the real backup', () => app.run(() => /SECTION: ENTRIES[^]*Two/.test(document.querySelector('.preview-body')?.textContent)));
+
+    await rejects('data.import', {}, 'invalid_argument', /either text or path/);
+    await rejects('data.import', { text: '# nothing' }, 'invalid_argument', /no items/);
+    await rejects('data.import', { text: '{', format: 'json' }, 'invalid_argument', /JSON|expected/i);
+    await rejects('data.import', { path: path.join(app.dir, 'missing.md') }, 'invalid_argument', /missing\.md/);
+    assert.equal((await app.agent('app.info')).items, 3);
+    await app.agent('data.import', { text: JSON.stringify({ entries: [{ title: 'New', status: 'open', priority: 'P1', tags: [], children: [] }] }), format: 'json' });
+    assert.deepEqual(titles(app.read()), ['New']);
+    assert.equal((await app.agent('data.import', { path: file })).items, 3);
+    assert.deepEqual(titles(app.read()).sort(), ['One', 'Sub', 'Two']);
+
+    await app.agent('app.open_link', { url: 'https://example.com/a' });
+    assert.equal(fs.readFileSync(path.join(app.dir, 'opened.txt'), 'utf8'), 'https://example.com/a');
+    await rejects('app.open_link', { url: 'file:///etc/passwd' }, 'invalid_argument', /web and mail/);
+  });
+
+  test('A8: history, conflicts and another folder', async t => {
+    const history = Array.from({ length: 250 }, (_, i) => ({ timestamp: new Date(Date.UTC(2026, 0, 1, 0, 0, 250 - i)).toISOString(), itemId: 'x', action: 'item_moved', details: `row ${i}` }));
+    const app = await new App(t, 'agent-folder', { 'backlog.md': await Parser.serialize({ entries: [item('Old')], history }) }).start();
+    assert.deepEqual(await app.agent('data.compact_history'), { before: 250, after: 200 });
+    const kept = (await Parser.parse(app.read())).history;
+    assert.deepEqual([kept.length, kept[0].details], [200, 'row 0']);
+
+    const theirs = async title => fs.writeFileSync(app.file(), await Parser.serialize({ entries: [item(title)], history: [] }));
+    await assert.rejects(app.agent('data.resolve', { keep: 'mine' }), { code: 'invalid_argument' });
+    for (const keep of ['mine', 'disk']) {
+      await app.agent('view.set', { mode: 'quiet' });
+      await theirs(`Theirs ${keep}`);
+      await assert.rejects(app.agent('items.add', { title: `Mine ${keep}` }), { code: 'busy' });
+      await app.agent('data.resolve', { keep });
+      assert.ok(app.read().includes(keep === 'mine' ? 'Mine mine' : 'Theirs disk'));
+      assert.ok(!app.read().includes(keep === 'mine' ? 'Theirs mine' : 'Mine disk'));
+      await app.agent('items.add', { title: `After ${keep}` });
+    }
+    assert.ok(app.backups().some(text => text.includes('Theirs mine')), 'the version that lost is in the backups');
+
+    await app.agent('view.set', { mode: 'visible' });
+    const other = path.join(app.dir, 'Другая папка');
+    await assert.rejects(app.agent('app.set_folder', { path: other }), { code: 'invalid_argument' });
+    await assert.rejects(app.agent('app.set_folder', { path: 'other' }), e => /absolute/.test(e.message));
+    fs.mkdirSync(other);
+    const before = app.read();
+    assert.equal((await app.agent('app.set_folder', { path: other })).items, 0);
+    await app.agent('items.add', { title: 'There' });
+    assert.ok(fs.readFileSync(path.join(other, 'backlog.md'), 'utf8').includes('There'));
+    assert.equal(app.read(), before, 'the old folder is not touched');
+
+    // A damaged backlog blocks everything except the ways out.
+    const broken = path.join(app.dir, 'broken');
+    fs.mkdirSync(broken);
+    fs.writeFileSync(path.join(broken, 'backlog.md'), 'not a backlog');
+    await assert.rejects(app.agent('app.set_folder', { path: broken }), e => e.code === 'internal' && /open now/.test(e.message));
+    await assert.rejects(app.agent('items.add', { title: 'x' }), e => e.code === 'busy' && /data\.resolve/.test(e.message));
+    await assert.rejects(app.agent('data.resolve', { keep: 'disk' }), { code: 'internal' });
+    assert.equal(fs.readFileSync(path.join(broken, 'backlog.md'), 'utf8'), 'not a backlog');
+    await app.agent('app.set_folder', { path: app.data });
+    assert.ok((await app.agent('items.find', { query: 'After disk' })).total === 1);
   });
 
   test('A7: an MCP client connects through the bridge, and the switch closes the port', async t => {

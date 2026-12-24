@@ -388,6 +388,16 @@ impl Inner {
         let _ = s.set_write_timeout(Some(Duration::from_secs(1)));
         let _ = s.write_all(&serialize(&Response::error(status, code, message), false));
         let _ = s.shutdown(Shutdown::Write);
+        // Closing with unread data resets the connection, and the client may lose the answer.
+        // So read what is still on its way, but only for a moment.
+        let end = Instant::now() + Duration::from_millis(200);
+        let mut rest = [0; READ_CHUNK];
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() || s.set_read_timeout(Some(left)).is_err() || !matches!(s.read(&mut rest), Ok(n) if n > 0) {
+                break;
+            }
+        }
     }
 
     /// Serves one connection until it closes; true when it became a WebSocket.
