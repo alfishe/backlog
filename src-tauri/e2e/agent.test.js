@@ -182,7 +182,7 @@ describe('agent access', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3
   test('A6: problems with the file reach the agent', async t => {
     const app = await new App(t, 'agent-conflict', await backlog(item('Old'))).start();
     await app.agent('view.set', { mode: 'quiet' });
-    fs.writeFileSync(app.file(), await Parser.serialize({ entries: [item('Theirs')], history: [] }));
+    await app.replaceFile(await Parser.serialize({ entries: [item('Theirs')], history: [] }));
     await assert.rejects(app.agent('items.add', { title: 'Mine' }), e => e.code === 'busy' && /another program/.test(e.message));
     await assert.rejects(app.agent('items.add', { title: 'Next' }), { code: 'busy' });
     assert.deepEqual(titles(app.read()), ['Theirs']);
@@ -320,7 +320,7 @@ describe('agent access', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3
     const kept = (await Parser.parse(app.read())).history;
     assert.deepEqual([kept.length, kept[0].details], [200, 'row 0']);
 
-    const theirs = async title => fs.writeFileSync(app.file(), await Parser.serialize({ entries: [item(title)], history: [] }));
+    const theirs = async title => app.replaceFile(await Parser.serialize({ entries: [item(title)], history: [] }));
     await assert.rejects(app.agent('data.resolve', { keep: 'mine' }), { code: 'invalid_argument' });
     for (const keep of ['mine', 'disk']) {
       await app.agent('view.set', { mode: 'quiet' });

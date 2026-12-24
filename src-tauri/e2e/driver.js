@@ -120,8 +120,14 @@ class App {
 
   shows(text) { return until(`text "${text}"`, () => this.run(text => document.body.innerText.includes(text), text)); }
 
-  // `meanwhile` runs just before the item is created, so before the save and most likely
-  // also before the next look for changes on disk.
+  // Another program changes backlog.md, and the app finds out only when it saves. Without
+  // stopping its regular look at the file, a slow computer would load the new version first.
+  async replaceFile(content) {
+    await this.run(() => SyncPoller.stop());
+    fs.writeFileSync(this.file(), content);
+  }
+
+  // `meanwhile` runs just before the item is created, so before the save.
   async add(title, meanwhile = () => {}) {
     await this.click('New item');
     await this.type('[role=dialog] input', title);

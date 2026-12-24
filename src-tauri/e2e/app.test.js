@@ -108,7 +108,7 @@ describe('desktop app', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3 
   test('E2: closing during a conflict asks which version to keep', async t => {
     const app = await new App(t, 'closeconflict', await backlog(item('Old'))).start();
     const theirs = await markdown(item('Theirs'));
-    await app.add('Mine', () => fs.writeFileSync(app.file(), theirs));
+    await app.add('Mine', () => app.replaceFile(theirs));
     await app.close();
     await app.shows('changed on disk');
     assert.deepEqual(titles(app.read()), ['Theirs']);
@@ -122,7 +122,7 @@ describe('desktop app', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3 
   test('E3: after a conflict the version on disk can be used', async t => {
     const app = await new App(t, 'conflict', await backlog(item('Old'))).start();
     const theirs = await markdown(item('Theirs'));
-    await app.add('Mine', () => fs.writeFileSync(app.file(), theirs));
+    await app.add('Mine', () => app.replaceFile(theirs));
     await app.click('Load from disk');
     await app.shows('Theirs');
     await app.add('Next');
@@ -137,7 +137,7 @@ describe('desktop app', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3 
       Storage.listBackups = async function () { await new Promise(done => setTimeout(done, 1500)); return list.call(this); };
     });
     const theirs = await markdown(item('Theirs'));
-    await app.add('Mine', () => fs.writeFileSync(app.file(), theirs));
+    await app.add('Mine', () => app.replaceFile(theirs));
     await app.click('Load from disk');
     await app.shows('Loading…'); // an edit made now would be lost
     assert.ok(await app.run(() => !document.querySelector('.content-title')));
