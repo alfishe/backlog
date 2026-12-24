@@ -57,7 +57,8 @@ web/storage.jsx          + TauriBackend
 ```
 
 `store` is a separate crate so that tests and sanitizers can run it without a web
-view. It uses `#![forbid(unsafe_code)]`.
+view. It uses `#![forbid(unsafe_code)]`. The app itself has one
+exception, on Windows: `alt_key.rs`, which keeps Alt from stopping the app.
 
 **Dependencies:** Tauri 2 (stable), its `dialog`, `opener` and `single-instance`
 plugins, `serde` and `sha2`. Use 2.x versions only: 3.0 is still in alpha. The

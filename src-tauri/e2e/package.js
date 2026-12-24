@@ -90,8 +90,16 @@ for c in '${TITLE}': press(49 if c == ' ' else 0, c)
 press(36)
 `);
   },
-  // Through the web view's debugging port, so nothing is typed into another window.
+  // Through the web view's debugging port, so nothing is typed into another window. On CI
+  // that port stays closed, but nobody else uses the computer: there, use the real keyboard.
   async win32(app, port) {
+    if (process.env.CI) {
+      run('powershell', '-NoProfile', '-Command', `$shell = New-Object -ComObject WScript.Shell
+        if (-not $shell.AppActivate(${app.pid})) { throw 'no window' }
+        Start-Sleep -Milliseconds 500; $shell.SendKeys('{ESC}n')
+        Start-Sleep -Milliseconds 700; $shell.SendKeys('${TITLE}{ENTER}')`);
+      return;
+    }
     const [page] = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).filter(p => p.type === 'page');
     const socket = new WebSocket(page.webSocketDebuggerUrl);
     await new Promise((done, fail) => { socket.onopen = done; socket.onerror = () => fail(new Error('no debugging port')); });
@@ -113,13 +121,22 @@ press(36)
   },
 }[process.platform];
 
+// What a failed test leaves to look at.
+function explain(bridge) {
+  if (process.platform === 'win32') console.log(run('tasklist', '/FI', 'IMAGENAME eq personal-backlog.exe') + run('tasklist', '/FI', 'IMAGENAME eq msedgewebview2.exe'));
+  for (const method of ['app.info', 'view.get']) console.log(JSON.stringify(askAgent(bridge, method, {})));
+}
+
 // Start the bridge like an MCP client does, and add an item.
-function callAgent(bridge) {
-  const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'invoke', arguments: { name: 'items.add', arguments: { title: AGENT_TITLE } } } };
-  const answer = JSON.parse(execFileSync(bridge, [], {
+function askAgent(bridge, name, args) {
+  const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'invoke', arguments: { name, arguments: args } } };
+  return JSON.parse(execFileSync(bridge, [], {
     input: JSON.stringify(request) + '\n', encoding: 'utf8', timeout: 40000,
     env: { ...process.env, PERSONAL_BACKLOG_INSTANCES_DIR: instances },
   }));
+}
+function callAgent(bridge) {
+  const answer = askAgent(bridge, 'items.add', { title: AGENT_TITLE });
   if (answer.result?.isError !== undefined) throw new Error(JSON.stringify(answer));
 }
 
@@ -138,6 +155,7 @@ const isOpen = port => new Promise(done => {
 
   const program = kind.install();
   check(fs.existsSync(program), 'installed');
+  const bridge = () => kind.bridge?.() ?? path.join(path.dirname(program), `personal-backlog-mcp${path.extname(file) === '.exe' ? '.exe' : ''}`);
   try {
     const [driverPort, debugPort] = [await freePort(), await freePort()];
     const app = spawn(program, [], {
@@ -155,13 +173,17 @@ const isOpen = port => new Promise(done => {
       // The page may not be ready for the first keys.
       await Promise.race([exited.then(code => { throw new Error(`the app ended with ${code}`); }), until('the new item is saved', async () => {
         await sleep(3000);
-        await type(app, debugPort);
+        try { await type(app, debugPort); }
+        catch (e) { console.log(`${Math.round(process.uptime())} s: ${e.message}`); throw e; }
         await sleep(3000);
         return saved();
-      }, 60000)]);
+      }, 180000)]).catch(e => { // the first start on a new computer can take long
+        try { explain(bridge()); } catch (e) { console.log(`no more details: ${e.message}`); }
+        throw e;
+      });
       check(true, 'started, and the new item is saved');
       check(!await isOpen(driverPort), 'no WebDriver server inside');
-      callAgent(kind.bridge?.() ?? path.join(path.dirname(program), `personal-backlog-mcp${path.extname(file) === '.exe' ? '.exe' : ''}`));
+      callAgent(bridge());
       check(fs.readFileSync(backlog, 'utf8').includes(AGENT_TITLE), 'an agent added an item');
     } finally {
       if (process.platform === 'win32') { try { run('taskkill', '/T', '/F', '/PID', String(app.pid)); } catch { /* it has ended */ } }

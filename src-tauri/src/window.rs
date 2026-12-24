@@ -14,7 +14,10 @@ pub fn create(app: &App) -> tauri::Result<()> {
         .on_download(|_, _| false);
     #[cfg(feature = "e2e")]
     let window = crate::e2e::private_data(window);
-    window.build()?;
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    let window = window.build()?;
+    #[cfg(windows)]
+    crate::alt_key::ignore(&window)?;
     Ok(())
 }
 

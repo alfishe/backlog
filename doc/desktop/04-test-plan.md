@@ -78,6 +78,7 @@ node --test src-tauri/e2e/app.test.js   # E2E_HIDDEN=1 keeps the windows hidden
 | E7 | Hostile text in an item runs no script, and the page cannot leave the app |
 | E8 | A second start focuses the first window |
 | E10 | Editing a text by hand changes nothing else in it: lists, code, tables, links; 300 random texts |
+| E11 | Windows, only on CI: the app still answers after Alt was pressed alone |
 | E9 | The status bar shows version, commit and time of the build, on both pages |
 
 System dialogs cannot be driven reliably, so test builds take the folder from an
