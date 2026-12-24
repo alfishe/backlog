@@ -158,8 +158,10 @@ The 10% limit is a starting value. Adjust it after the first runs show normal no
 | P2 | Real app: first render, edit, search, scroll, number of rows in the DOM |
 | P3 | Files: load, save, change check, list of 1,000 backups |
 
-Shared CI machines are noisy, so there the tests fail only at twice the budget. The
-exact budgets are checked on the reference machines before a release. Growth from
+Disks and shared CI machines sometimes pause for a moment, so every step is measured five
+times and the median counts. The slowest single time is shown in brackets. CI machines are
+also slower, so there the tests fail only at twice the budget. The exact budgets are checked
+on the reference machines before a release. Growth from
 10,000 to 100,000 items is checked too, because it exposes quadratic code on any machine.
 
 P1 and P2 are `web/test/generate.js` and `src-tauri/e2e/bench.js`:
