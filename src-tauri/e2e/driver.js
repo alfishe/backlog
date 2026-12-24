@@ -14,14 +14,28 @@ const target = process.env.CARGO_TARGET_DIR || path.join(__dirname, '..', 'targe
 const binary = process.env.E2E_APP
   || path.join(target, process.env.E2E_PROFILE || 'debug', 'personal-backlog' + (process.platform === 'win32' ? '.exe' : ''));
 
-async function until(what, check, timeout = Number(process.env.E2E_TIMEOUT) || 15000) {
-  const end = Date.now() + timeout;
+const TIMEOUT = Number(process.env.E2E_TIMEOUT) || 15000;
+
+// The test runner shows results late, and nothing at all if a test hangs. This file is up to date.
+function log(text) {
+  if (process.env.E2E_LOG) fs.appendFileSync(process.env.E2E_LOG, `${new Date().toISOString()} ${text}\n`);
+}
+
+async function until(what, check, timeout = TIMEOUT) {
+  const start = Date.now(), end = start + timeout;
   let last;
   while (Date.now() < end) {
-    try { const value = await check(); if (value) return value; }
+    try {
+      const value = await check();
+      if (value) {
+        if (Date.now() - start > 3000) log(`slow, ${Date.now() - start} ms: ${what}`);
+        return value;
+      }
+    }
     catch (e) { last = e; }
     await sleep(50);
   }
+  log(`timed out: ${what}`);
   throw new Error(`Timed out: ${what}${last ? ` (${last.message})` : ''}`);
 }
 
@@ -41,10 +55,17 @@ class App {
     this.data = path.join(this.dir, 'data');
     fs.mkdirSync(this.data);
     for (const [name, content] of Object.entries(files)) fs.writeFileSync(path.join(this.data, name), content);
+    log(`${id}: ${t.name}`);
     t.after(async () => {
-      if (this.process?.exitCode === null) { this.process.kill('SIGKILL'); await this.exited; }
+      log(`${id}: test ends`);
+      if (this.process?.exitCode === null) {
+        this.process.kill('SIGKILL');
+        await this.hasExited();
+      }
+      this.process?.stderr.destroy(); // the web view's own processes can keep it open
       // On Windows the web view's own processes can hold files for a moment longer.
       await until('the test folder is deleted', () => { fs.rmSync(this.dir, { recursive: true, force: true }); return true; });
+      log(`${id}: cleaned up`);
     });
   }
 
@@ -55,7 +76,7 @@ class App {
         PERSONAL_BACKLOG_MCP_PORT: '0', PERSONAL_BACKLOG_INSTANCES_DIR: path.join(this.dir, 'instances') },
     });
     child.stderr.on('data', text => { this.errors += text; process.stderr.write(text); });
-    const exited = new Promise((done, fail) => { child.once('exit', done); child.once('error', fail); });
+    const exited = new Promise((done, fail) => { child.once('exit', code => { log(`${this.id}: the app exits, ${code}`); done(code); }); child.once('error', fail); });
     exited.catch(() => {}); // reported by whoever waits for it
     return { child, exited };
   }
@@ -65,19 +86,21 @@ class App {
     const port = await freePort();
     this.url = `http://127.0.0.1:${port}`;
     ({ child: this.process, exited: this.exited } = this.spawn(port));
-    await until('the app starts', async () => (await fetch(this.url + '/status')).ok, 40000);
+    await until('the app starts', async () => (await fetch(this.url + '/status', { signal: AbortSignal.timeout(TIMEOUT) })).ok, Math.max(TIMEOUT, 40000));
     this.session = await until('a session', async () =>
       (await this.http('POST', '/session', { capabilities: {} })).sessionId);
     // A script sent while the page is still loading gets lost: give up on it early and retry.
     await this.command('POST', '/timeouts', { script: 3000 });
     await until('the page is ready', () => this.run(() => !!document.querySelector('.content-title')));
     await this.command('POST', '/timeouts', { script: SCRIPT_TIME });
+    log(`${this.id}: started`);
     return this;
   }
 
   async http(method, route, body) {
     const response = await fetch(this.url + route, {
       method, headers: { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body),
+      signal: AbortSignal.timeout(Math.max(TIMEOUT, SCRIPT_TIME) + 5000),
     });
     const { value } = await response.json();
     if (!response.ok) throw new Error(value?.message || response.statusText);
@@ -102,14 +125,22 @@ class App {
   }
   async type(css, text) { await this.command('POST', `/element/${await this.find(css)}/value`, { text }); }
 
-  // Click the last enabled button whose text or label starts with `label`.
+  // Click the last enabled button whose text or label starts with `label`, and wait until that
+  // has happened: on a busy computer the next command could otherwise overtake the click.
   async click(label) {
     await until(`button "${label}"`, () => this.run(label => {
       const button = [...document.querySelectorAll('button')].filter(b => !b.disabled
         && [b.innerText.trim(), b.getAttribute('aria-label') || '', b.title].some(x => x.startsWith(label))).pop();
-      if (button) setTimeout(() => button.click(), 50); // it may close the app: answer first
+      if (button) {
+        window.clicking = true;
+        setTimeout(() => { button.click(); window.clicking = false; }, 50); // it may close the app: answer first
+      }
       return !!button;
     }, label));
+    await until(`the click on "${label}"`, () => this.run(() => !window.clicking).catch(e => {
+      if (this.process.exitCode !== null) return true;
+      throw e;
+    }));
     await sleep(100);
   }
 
@@ -137,7 +168,7 @@ class App {
 
   // Same as the window's close button.
   async close() { await this.command('DELETE', '/window').catch(() => {}); }
-  hasExited(timeout = 10000) {
+  hasExited(timeout = TIMEOUT) {
     return Promise.race([this.exited.then(code => code ?? 'killed'), sleep(timeout).then(() => { throw new Error('The app is still open'); })]);
   }
 
