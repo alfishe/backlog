@@ -322,7 +322,7 @@ npm run build:app    # packages for this system, in src-tauri/target/release/bun
 ```
 
 Tests are described in the [test plan](doc/desktop/04-test-plan.md). To release, set the version
-in `src-tauri/Cargo.toml`, write `doc/releases/v<version>.md`, then push a tag such as `v0.1.0`. The
+in `src-tauri/Cargo.toml`, write `doc/releases/v<version>.md`, then push a tag such as `v0.3.0`. The
 release workflow builds and tests all packages and creates a draft release with these notes.
 
 See [`doc/architecture/tdd.md`](doc/architecture/tdd.md) for full technical details.
