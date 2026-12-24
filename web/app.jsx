@@ -341,7 +341,8 @@ function App() {
   }, []);
 
   // The file changed on disk while there are unsaved edits: the user picks a version.
-  const askConflict = () => setConfirm({
+  // On screen at once: an agent's next call can already be the answer.
+  const askConflict = () => ReactDOM.flushSync(() => setConfirm({
     conflict: true,
     title:   'backlog.md changed on disk',
     message: 'Another program changed the file, and you have unsaved edits here. Which version do you want to keep?',
@@ -349,7 +350,7 @@ function App() {
     alternative: { label: 'Load from disk', onClick: () => { setConfirm(null); handleRetryLoad(); } },
     confirmLabel: 'Keep mine',
     onConfirm: keepMine,
-  });
+  }));
   const keepMine = () => { setConfirm(null); triggerSave('Saved', { force: true }); };
 
   // Change the tree, add rows to the history (oldest first), and save.

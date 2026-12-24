@@ -58,8 +58,13 @@ const outputPath = args[1] || path.join(inputDir, `${inputBase} (single file).ht
 
 function isRemote(url) { return /^(https?:)?\/\//i.test(url) || url.startsWith('data:'); }
 
+// Git can check out files with CRLF on Windows.
+function readText(file) {
+  return fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+}
+
 function readLocal(ref) {
-  return fs.readFileSync(path.resolve(inputDir, ref), 'utf8');
+  return readText(path.resolve(inputDir, ref));
 }
 
 // Returns [start, end] pairs for every <!-- ... --> span in html.
@@ -190,7 +195,7 @@ function compileInlineBabel(html) {
 
 // ---- Main -------------------------------------------------------------------
 console.log(`Reading ${inputPath}…`);
-let html = fs.readFileSync(inputPath, 'utf8');
+let html = readText(inputPath);
 
 if (desktop) html = html.replace(/^.*<link\b[^>]*https:\/\/fonts\.[^>]*>.*\n/gm, '');
 

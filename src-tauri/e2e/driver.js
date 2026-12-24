@@ -7,6 +7,7 @@ const os = require('os');
 const path = require('path');
 
 const ELEMENT = 'element-6066-11e4-a52e-4f735466cecf'; // fixed by the WebDriver standard
+const SCRIPT_TIME = 15000; // ms; computers that run CI can be very busy
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 
 const target = process.env.CARGO_TARGET_DIR || path.join(__dirname, '..', 'target');
@@ -70,6 +71,7 @@ class App {
     // A script sent while the page is still loading gets lost: give up on it early and retry.
     await this.command('POST', '/timeouts', { script: 3000 });
     await until('the page is ready', () => this.run(() => !!document.querySelector('.content-title')));
+    await this.command('POST', '/timeouts', { script: SCRIPT_TIME });
     return this;
   }
 
@@ -92,6 +94,7 @@ class App {
     await this.run(() => { window.old = true; setTimeout(() => location.reload(), 300); });
     await this.command('POST', '/timeouts', { script: 3000 }); // see start()
     await until('the page is loaded again', () => this.run(() => !window.old && !!document.querySelector('.content-title')));
+    await this.command('POST', '/timeouts', { script: SCRIPT_TIME });
   }
 
   find(css) {
@@ -138,7 +141,8 @@ class App {
       const dir = path.join(this.dir, 'instances');
       this.agentUrl = await until('agent access', () => JSON.parse(fs.readFileSync(path.join(dir, fs.readdirSync(dir)[0]), 'utf8')).url);
     }
-    const response = await fetch(`${this.agentUrl}/api/v1/${method}`, { method: 'POST', body: JSON.stringify(args) });
+    const response = await fetch(`${this.agentUrl}/api/v1/${method}`, { method: 'POST', body: JSON.stringify(args) })
+      .catch(e => { throw new Error(`${e.message}: ${e.cause?.code || e.cause?.message}; the app ${this.process.exitCode === null ? 'runs' : 'is gone'}`); });
     const answer = await response.json();
     if (!response.ok) throw Object.assign(new Error(answer.error?.message), { code: answer.error?.code });
     return answer;

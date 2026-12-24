@@ -57,7 +57,9 @@ impl Agent {
             let (reg, info, reg_ws) = (registry.clone(), info.clone(), registry.clone());
             http::Server::start(
                 // Calls wait for the page, so there are more workers than calls that can pile up.
-                http::Config { port, workers: 16, ..http::Config::default() },
+                // One request per connection: a kept one could be closed just when the next request
+                // is on its way, and that call would be lost.
+                http::Config { port, workers: 16, max_requests_per_connection: 1, ..http::Config::default() },
                 Arc::new(move |req| route(&reg, &info, req)),
                 Arc::new(move |message| ws_call(&reg_ws, message)),
                 hub.clone(),
@@ -224,6 +226,12 @@ mod tests {
         assert!(get(&format!("Host: 127.0.0.1:{port}")).starts_with("HTTP/1.1 200"));
         assert!(get(&format!("Host: localhost:{port}")).starts_with("HTTP/1.1 200"));
         assert!(get("Host: 127.0.0.1").starts_with("HTTP/1.1 200"));
+        // Kept connections can lose a call, see Agent::start.
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(s, "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        s.read_to_string(&mut answer).unwrap();
+        assert!(answer.to_lowercase().contains("connection: close"), "{answer}");
         for headers in [
             format!("Host: 127.0.0.1:{port}\r\nOrigin: https://example.com"),
             format!("Host: 127.0.0.1:{port}\r\nOrigin: null"),

@@ -371,19 +371,6 @@ impl Inner {
         }
     }
 
-    /// Waits for the next request on an open connection. Gives the worker up when another
-    /// connection needs it: a few idle clients would otherwise block all others.
-    fn read_next(&self, s: &mut TcpStream, buf: &mut Vec<u8>, chunk: &mut [u8]) -> Got {
-        let deadline = Instant::now() + self.cfg.idle_timeout;
-        while Instant::now() < deadline && lock(&self.queue).is_empty() {
-            match self.read_some(s, buf, chunk, Duration::from_millis(100)) {
-                Got::TimedOut => {}
-                got => return got,
-            }
-        }
-        Got::TimedOut
-    }
-
     fn fail(s: &mut TcpStream, status: u16, code: &str, message: &str) {
         let _ = s.set_write_timeout(Some(Duration::from_secs(1)));
         let _ = s.write_all(&serialize(&Response::error(status, code, message), false));
@@ -415,7 +402,7 @@ impl Inner {
                 let got = if served == 0 {
                     self.read_some(&mut s, &mut inbuf, &mut chunk, cfg.request_timeout)
                 } else {
-                    self.read_next(&mut s, &mut inbuf, &mut chunk)
+                    self.read_some(&mut s, &mut inbuf, &mut chunk, cfg.idle_timeout)
                 };
                 if !matches!(got, Got::Data) {
                     return false;
