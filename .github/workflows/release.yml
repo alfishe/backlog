@@ -98,7 +98,8 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb dbus-x11 xdotool
+          # The AppImage needs the graphics libraries that every desktop system has.
+          sudo apt-get install -y xvfb dbus-x11 xdotool libegl1 libgl1 libgles2 libgbm1
       - shell: bash
         run: |
           for f in packages/*; do

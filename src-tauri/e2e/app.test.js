@@ -1,6 +1,7 @@
 // End-to-end tests of the desktop app. Build it first: cargo build --features e2e
 const { describe, test } = require('node:test');
 const assert = require('node:assert/strict');
+const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const { App, until, sleep } = require('./driver');
@@ -63,6 +64,21 @@ describe('desktop app', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3 
       return body.includes('!') && body;
     });
     assert.ok(body.startsWith('1. one\n2. two\n   - deep\n\nLast **line'), body);
+  });
+
+  // Alt selects the menu bar, and this window has none: the app used to stop until the next key.
+  // Only on CI, because the key goes to whatever window is in front.
+  test('E11: the app goes on after Alt', { skip: process.platform !== 'win32' || !process.env.CI }, async t => {
+    const app = await new App(t, 'alt', await backlog(item('Old'))).start();
+    await app.agent('app.info');
+    execFileSync('powershell', ['-NoProfile', '-Command', `$shell = New-Object -ComObject WScript.Shell
+      if (-not $shell.AppActivate(${app.process.pid})) { throw 'no window' }
+      Start-Sleep -Milliseconds 700; $shell.SendKeys('%')`]);
+    await sleep(500);
+    const start = Date.now();
+    await app.agent('items.add', { title: 'After Alt' });
+    assert.ok(Date.now() - start < 10000, String(Date.now() - start));
+    assert.ok(app.read().includes('After Alt'));
   });
 
   test('E9: the status bar shows version, commit and time of the build', async t => {
@@ -266,7 +282,7 @@ describe('desktop app', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3 
     await sleep(300);
     assert.ok(!fs.existsSync(opened));
     await follow('web', true);
-    await until('opened', () => fs.existsSync(opened));
+    await until('opened', () => fs.existsSync(opened) && fs.readFileSync(opened, 'utf8')); // it is empty at first
     assert.equal(fs.readFileSync(opened, 'utf8'), 'https://example.com/x');
   });
 

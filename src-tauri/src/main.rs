@@ -1,7 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod agent;
+#[cfg(windows)]
+#[allow(unsafe_code)] // calls the system directly
+mod alt_key;
 mod closing;
 mod commands;
 #[cfg(feature = "e2e")]
