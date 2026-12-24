@@ -248,8 +248,8 @@ Server returns { ok: true, checksum, saved }
 def rotate_backups(backups_dir):
     # Last hour: keep all
     # Up to 7 days: keep the newest per hour
-    # Up to 30 days: keep the newest per day
-    # Never delete the most recent backup
+    # Older: keep the newest per day, forever
+    # Never delete the only backup of a day
 ```
 
 ### 5.5 External Change Detection

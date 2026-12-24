@@ -300,7 +300,7 @@ shape in the `graphite` palette.
 | NSIS only, no MSI | One Windows installer to test |
 | No bundled fonts | Smaller, with a slight difference in appearance |
 | No IDs in the Markdown file | The file stays clean and the format does not change; see below |
-| Fewer backups: all from the last hour, then hourly for 7 days, then daily until day 30 | Saves disk space; replaces the "keep everything for 7 days" rule in REQ-B-001 |
+| Fewer backups: all from the last hour, then hourly for 7 days, then one per day forever | Saves disk space; replaces the "keep everything for 7 days" rule in REQ-B-001 |
 
 ### Item IDs
 

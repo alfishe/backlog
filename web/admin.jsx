@@ -603,7 +603,7 @@ function AdminPage({ agents, data, onClose, history, tweaks, setTweak, onForceSa
         <section className="card span-3">
           <div className="card-head">
             <h3>Backup browser</h3>
-            <span className="card-sub">{data.backups.length} files · keeping ≥7 days, ≥30 days of dailies</span>
+            <span className="card-sub">{data.backups.length} files · all from the last hour, hourly for 7 days, then one per day</span>
           </div>
           <table className="backup-table">
             <thead>

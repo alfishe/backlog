@@ -36,11 +36,12 @@ class Backups(unittest.TestCase):
         # The same numbers as in the test of the desktop app.
         self.assertEqual(sum(a <= HOUR for a in ages), 7)
         self.assertIn(sum(HOUR < a <= 7 * DAY for a in ages), range(166, 169))
-        self.assertIn(sum(a > 7 * DAY for a in ages), range(22, 25))
-        self.assertLessEqual(max(ages), 30 * DAY)
+        self.assertIn(sum(a > 7 * DAY for a in ages), range(33, 35))
         self.assertTrue((self.dir / "backlog_mine.md").exists() and (self.dir / "notes.txt").exists())
         server.rotate_backups(now + 400 * DAY)
-        self.assertEqual(len(server.scan_backups()), 1, "the newest one always stays")
+        days = [int(t // DAY) for t, _ in server.scan_backups()]
+        self.assertEqual(days, list(range(days[0], days[-1] - 1, -1)), "one of each day stays forever")
+        self.assertIn(len(days), (40, 41))
 
     def test_s4_list(self):
         content = server.build_markdown("- [ ] Task", "")

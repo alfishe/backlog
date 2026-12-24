@@ -428,8 +428,8 @@ Non-API paths serve static files from `web_dir` with MIME type detection. The ro
 
 ```python
 def rotate_backups():
-    # Last hour: keep all; up to 7 days: the newest per hour; up to 30 days: the newest per day
-    # Never delete the single most recent backup
+    # Last hour: keep all; up to 7 days: the newest per hour; older: the newest per day, forever
+    # Never delete the only backup of a day
 ```
 
 ### 6.6 CORS & Security

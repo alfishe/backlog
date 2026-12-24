@@ -135,7 +135,7 @@ The UI must provide filters for:
 ### 5.1 Automatic Rotating Backups (REQ-B-001)
 - On every successful save, a timestamped copy is written to a `./backups/` directory.
 - Naming convention: `backlog_YYYY-MM-DD_HH-mm-ss.md`
-- Rotation policy: keep all backups from the last hour, then the newest of each hour for 7 days, then the newest of each day until day 30. Never delete the most recent backup.
+- Rotation policy: keep all backups from the last hour, then the newest of each hour for 7 days, then the newest of each day forever. Never delete the only backup of a day, however old it is.
 
 ### 5.2 Recovery UI (REQ-B-002)
 - The **Admin / Maintenance** page (see §6) lists available backups with:

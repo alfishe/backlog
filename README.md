@@ -4,7 +4,9 @@ A minimalist, single-user task manager where **a single Markdown file is your da
 
 No cloud. No accounts. No vendor lock-in. Your tasks live in a plain `backlog.md` file you can read, edit, and version-control with any tool you already use.
 
-Use it as a desktop app, from a small local server, or as a single HTML file.
+- **Desktop app** for macOS, Windows and Linux: [download](https://github.com/alfishe/backlog/releases), choose a folder, done.
+- **Built-in MCP server**: AI agents [work with your backlog](#let-an-ai-agent-work-with-your-backlog) while you watch each change on screen.
+- Or run it from a small local server, or as a single HTML file.
 
 *Main view*
 ![Main view](doc/images/screenshot_01.png)
@@ -59,7 +61,16 @@ claude mcp add --scope user --transport http backlog http://127.0.0.1:47615/mcp
 ```
 
 Then ask for example "take the next P0 task from my backlog and mark it as done when you finish".
-You see each change on screen: the list scrolls, the dialog opens, fields change. The Admin page
+You see each change on screen: the list scrolls, the dialog opens, fields change.
+
+| An agent can | For example |
+|--------------|-------------|
+| Find and read | Search with the same filters as you, on screen or in the background; read details, history and statistics |
+| Change items | Add whole trees, edit any field, move, delete, archive and restore |
+| Change the view | Filters, order, theme, status icons, density; scroll to an item and mark it |
+| Handle the files | Export, import, back up, restore, open another folder |
+
+If you have a dialog open or are typing a search, the agent has to wait or work around you. The Admin page
 has commands to copy, a faster mode that shows only the result, and a switch to turn access off.
 Other MCP clients use the same address, or start the program `personal-backlog-mcp` from the app's folder.
 
@@ -70,7 +81,7 @@ Only programs on this computer can connect, and web pages cannot. Details: [Agen
 Works with Chrome, Firefox, Safari — any browser. The server is a single Python file with zero dependencies.
 
 ```bash
-cd personal-backlog
+git clone https://github.com/alfishe/backlog.git && cd backlog
 python3 server/server.py --port 8080
 ```
 
@@ -161,14 +172,14 @@ The `restore-path` stores the original parent chain, allowing items to be restor
 - **Tags** — free-form labels with autocomplete
 - **Quick search** — instant text search across title, body, and tags with hierarchical parent visibility
 - **Integrity checks** — SHA-256 checksum on every save; warning-only on mismatch
-- **Automatic backups** — on every save; all are kept for an hour, then one per hour for 7 days, then one per day until day 30
+- **Automatic backups** — on every save; all are kept for an hour, then one per hour for 7 days, then one per day forever
 - **Stats & metrics** — items created/completed, avg time in-progress, most active project — all from real history data
 - **Import/Export** — Markdown or JSON, with checksum validation
 - **Archive** — move done/cancelled items to separate `archive.md` to reduce clutter; searchable archive with restore capability; items return to original location
 - **Admin page** — health monitoring, backup browser, archive manager, stats overview, manual actions
 - **Dark mode** — system / light / dark, configurable in Admin → Appearance; persisted across reloads
 - **Icon sets** — 4 styles (Color, Flat, Emoji, ASCII), configurable in Admin → Appearance; persisted across reloads
-- **Desktop app** — saves before closing, works without a browser or Python, loads nothing from the network
+- **Desktop app** — saves before closing, works without a browser or Python, loads nothing from the network, shows its version in a status bar
 - **AI agents** — control the desktop app through MCP, with every change visible on screen
 - **Large backlogs** — made for 10,000 items and tested with 100,000
 - **Chrome / Edge direct file access** — reads and writes `backlog.md` on disk directly via the File System Access API; no server needed
@@ -241,12 +252,13 @@ personal-backlog/
 ├── README.md
 ├── doc/
 │   ├── desktop/                          # Desktop app: design, plan and tests
+│   ├── releases/                         # Release notes, one file per version
 │   ├── requirements/requirements.md      # Functional & non-functional requirements
 │   └── architecture/
 │       ├── architecture.md               # High-level architecture
 │       └── tdd.md                        # Technical Design Document
 ├── server/
-│   ├── server.py                         # Python REST API server (~450 LoC, stdlib only)
+│   ├── server.py                         # Python REST API server (~500 LoC, stdlib only)
 │   ├── backlog.md                        # Master data file (created on first run)
 │   ├── archive.md                        # Archived items (created on first archive)
 │   ├── backups/                          # Automatic timestamped backups
@@ -275,7 +287,7 @@ personal-backlog/
 │   ├── package.json                      # Locked React, Babel and Tauri CLI versions
 │   └── node_modules/
 ├── webapp/                               # Built output — ready to open or deploy
-│   └── index-style-v2.html              # Self-contained single-file SPA (~440 KB)
+│   └── index-style-v2.html              # Self-contained single-file SPA (~500 KB)
 ```
 
 ## Development
@@ -310,8 +322,8 @@ npm run build:app    # packages for this system, in src-tauri/target/release/bun
 ```
 
 Tests are described in the [test plan](doc/desktop/04-test-plan.md). To release, set the version
-in `src-tauri/Cargo.toml`, then push a tag such as `v0.1.0`. The release workflow builds and tests
-all packages and creates a draft release.
+in `src-tauri/Cargo.toml`, write `doc/releases/v<version>.md`, then push a tag such as `v0.1.0`. The
+release workflow builds and tests all packages and creates a draft release with these notes.
 
 See [`doc/architecture/tdd.md`](doc/architecture/tdd.md) for full technical details.
 

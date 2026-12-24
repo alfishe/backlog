@@ -8665,7 +8665,7 @@ function AdminPage({
     className: "card-head"
   }, /*#__PURE__*/React.createElement("h3", null, "Backup browser"), /*#__PURE__*/React.createElement("span", {
     className: "card-sub"
-  }, data.backups.length, " files \xB7 keeping \u22657 days, \u226530 days of dailies")), /*#__PURE__*/React.createElement("table", {
+  }, data.backups.length, " files \xB7 all from the last hour, hourly for 7 days, then one per day")), /*#__PURE__*/React.createElement("table", {
     className: "backup-table"
   }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("th", null, "Filename"), /*#__PURE__*/React.createElement("th", null, "Timestamp"), /*#__PURE__*/React.createElement("th", null, "Size"), /*#__PURE__*/React.createElement("th", null, "Entries"), /*#__PURE__*/React.createElement("th", null, "Integrity"), /*#__PURE__*/React.createElement("th", null))), /*#__PURE__*/React.createElement("tbody", null, data.backups.map(b => /*#__PURE__*/React.createElement("tr", {
     key: b.name,

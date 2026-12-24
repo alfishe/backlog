@@ -144,22 +144,18 @@ fn inspect(path: &Path) -> io::Result<(u64, bool)> {
     Ok((size, tail.windows(11).any(|w| w == b"<!-- saved:")))
 }
 
-/// Keep everything from the last hour, then the newest per hour for 7 days, then the
-/// newest per day until day 30. The newest backup always stays.
+/// Keep everything from the last hour, then the newest per hour for 7 days, and the newest
+/// of each day forever: the only backup of a day is never deleted, however old it is.
 pub(crate) fn rotate(dir: &Path, now: SystemTime) -> Result<()> {
     let now = millis(now) / 1000;
     let mut hours = HashSet::new();
     let mut days = HashSet::new();
-    for (i, (ms, name)) in scan(dir)?.into_iter().enumerate() {
+    for (ms, name) in scan(dir)? {
         let time = ms / 1000;
         let age = now.saturating_sub(time);
         let first_of_hour = hours.insert(time / HOUR);
         let first_of_day = days.insert(time / DAY);
-        let keep = i == 0
-            || age <= HOUR
-            || (age <= 7 * DAY && first_of_hour)
-            || (age <= 30 * DAY && first_of_day);
-        if !keep {
+        if !(first_of_day || age <= HOUR || (age <= 7 * DAY && first_of_hour)) {
             let path = dir.join(name);
             fs::remove_file(&path).map_err(|e| Error::io(&path, e))?;
         }
@@ -207,8 +203,7 @@ mod tests {
         let hourly = ages.iter().filter(|a| **a > HOUR && **a <= 7 * DAY).count();
         assert!((166..=168).contains(&hourly), "one per hour: {hourly}");
         let daily = ages.iter().filter(|a| **a > 7 * DAY).count();
-        assert!((22..=24).contains(&daily), "one per day: {daily}");
-        assert!(ages.iter().all(|a| *a <= 30 * DAY));
+        assert!((33..=34).contains(&daily), "one per day: {daily}");
         assert!(dir.path().join("backlog_mine.md").exists() && dir.path().join("notes.txt").exists());
 
         let before = scan(dir.path()).unwrap();
@@ -217,12 +212,13 @@ mod tests {
     }
 
     #[test]
-    fn s4_the_newest_backup_always_stays() {
+    fn s4_the_last_backup_of_each_day_stays_forever() {
         let dir = tempfile::tempdir().unwrap();
-        for ms in [1000, 2000] {
+        let next_day = DAY * 1000 + 5;
+        for ms in [1000, 2000, next_day] {
             fs::write(dir.path().join(file_name(ms)), "x").unwrap();
         }
         rotate(dir.path(), SystemTime::now()).unwrap();
-        assert_eq!(scan(dir.path()).unwrap(), vec![(2000, file_name(2000))]);
+        assert_eq!(scan(dir.path()).unwrap(), vec![(next_day, file_name(next_day)), (2000, file_name(2000))]);
     }
 }

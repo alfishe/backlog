@@ -15,12 +15,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: The tag matches the app version
+      - name: The tag matches the app version and has release notes
         if: github.ref_type == 'tag'
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -n 1)
           echo "App version: $version, tag: $GITHUB_REF_NAME"
           [ "$GITHUB_REF_NAME" = "v$version" ]
+          test -s "doc/releases/$GITHUB_REF_NAME.md"
 
   tests:
     needs: version
@@ -112,6 +113,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           pattern: packages-*
@@ -119,7 +121,7 @@ jobs:
           merge-multiple: true
       - run: sha256sum -- * > SHA256SUMS && cat SHA256SUMS
         working-directory: packages
-      - run: gh release create "$GITHUB_REF_NAME" packages/* --draft --verify-tag --generate-notes --title "Personal Backlog $GITHUB_REF_NAME"
+      - run: gh release create "$GITHUB_REF_NAME" packages/* --draft --verify-tag --notes-file "doc/releases/$GITHUB_REF_NAME.md" --title "Personal Backlog $GITHUB_REF_NAME"
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

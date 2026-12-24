@@ -179,18 +179,16 @@ def scan_backups() -> list:
 
 
 def rotate_backups(now: float | None = None):
-    """Keep everything from the last hour, then the newest per hour for 7 days, then the
-    newest per day until day 30. The newest backup always stays."""
+    """Keep everything from the last hour, then the newest per hour for 7 days, and the newest
+    of each day forever: the only backup of a day is never deleted, however old it is."""
     now = time.time() if now is None else now
     hours, days = set(), set()
-    for i, (t, path) in enumerate(scan_backups()):
+    for t, path in scan_backups():
         age = now - t
         first_of_hour, first_of_day = t // HOUR not in hours, t // DAY not in days
         hours.add(t // HOUR)
         days.add(t // DAY)
-        keep = (i == 0 or age <= HOUR or (age <= 7 * DAY and first_of_hour)
-                or (age <= 30 * DAY and first_of_day))
-        if not keep:
+        if not (first_of_day or age <= HOUR or (age <= 7 * DAY and first_of_hour)):
             path.unlink(missing_ok=True)
 
 
