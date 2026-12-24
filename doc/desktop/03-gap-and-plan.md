@@ -132,7 +132,25 @@ The time grows with the file size, because the whole file is written each time.
 |----|--------|-------|
 | G30 | Random-operation test for `store`, run under sanitizers and Valgrind | M1 to M4 |
 | G31 | Long run of the full app with memory tracking on every system | M5 |
-| G32 | Crash tests: stop the process at each write step | S3 |
+| G32 | Crash tests: stop the process at each write step (done in phase 1) | S3 |
+| G48 | An edit made while items were being archived or restored was lost | E3 |
+| G49 | An edit made while the backlog was being loaded again was lost | E3 |
+| G50 | The dialog for a new item briefly had the previous item's text, and keys typed at once were added to it | E4 |
+| G51 | Loading failed if another program created the file at that moment | M4 |
+
+G48 to G51 are old bugs that these tests found.
+
+The random-operation test ran clean under AddressSanitizer and ThreadSanitizer (Linux,
+macOS), AddressSanitizer (Windows), Valgrind (Linux) and `leaks` (macOS). To check the
+test itself, five faults were put into the store one at a time; it found all five.
+
+Long runs with 100,000 items: macOS and Windows passed 30 minutes. Linux failed that run
+at first (1,182 to 1,409 MB). In a longer run, its lowest memory use went up and down
+between 1.0 and 1.6 GB without a trend, so the short run had measured noise.
+
+Still open: with 10,000 items on Windows, memory without the JS heap grew from about
+630 to 675 MB in 90 minutes, slower towards the end. Find out whether this is a cache
+or a leak.
 
 ### Phase 6: packages and release
 

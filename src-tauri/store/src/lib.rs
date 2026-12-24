@@ -219,8 +219,11 @@ impl Store {
         let meta = fs::metadata(&path).ok();
         let bytes = match fs::read(&path) {
             Ok(b) => b,
-            // A link to a missing target is a broken setup, not an empty backlog.
-            Err(e) if e.kind() == io::ErrorKind::NotFound && fs::symlink_metadata(&path).is_err() => {
+            // A link to a missing target is a broken setup, not an empty backlog. Look for a
+            // link, not for any file: another program may have created one just now.
+            Err(e) if e.kind() == io::ErrorKind::NotFound
+                && !fs::symlink_metadata(&path).is_ok_and(|m| m.is_symlink()) =>
+            {
                 return Ok(Loaded { exists: false, content: String::new(), rev: String::new() });
             }
             Err(e) => return Err(Error::io(&path, e)),

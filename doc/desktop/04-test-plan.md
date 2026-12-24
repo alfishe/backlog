@@ -19,7 +19,7 @@ flowchart TB
 | When | What runs |
 |------|-----------|
 | Every pull request | JavaScript, store, build and end-to-end tests on 3 systems; short random-operation test |
-| Every night | Sanitizers, Valgrind, long random-operation test, benchmarks |
+| Every night | Sanitizers, Valgrind, long random-operation test, benchmarks, 30-minute app run |
 | Before a release | Everything above, long app run, package tests, manual checklist |
 
 Independent jobs run in parallel. A bug fix starts with a test that fails.
@@ -96,14 +96,25 @@ reports issues in system libraries that we cannot fix.
 | M4 | Random operations, no sanitizer | Logic errors, crashes | Yes | Yes | Yes |
 | M5 | Long run of the full app | Growth in memory, handles, DOM | Yes | Yes | Yes |
 
-**Random operations (M1 to M4).** Several threads load, save, archive, restore and
-list backups, while another thread edits the files from outside. A simple in-memory
-model tracks what must be on disk. Each failure prints its seed so it can be repeated.
+**Random operations (M1 to M4)** are in `src-tauri/store/tests/random.rs`. Several threads
+load, save, archive, restore and list backups, while the files also change from outside. A
+simple in-memory model tracks what must be on disk. A failure prints its seed. Sessions
+with one thread then repeat exactly; with several threads, the order can differ.
 
-- Pull request: 10,000 operations.
-- Night: 1,000,000 operations, or 30 minutes per tool, whichever comes first.
+- `cargo test`: 2,000 operations. Pull request: 10,000.
+- Night: 1,000,000 operations, or 25 minutes per tool, whichever comes first.
 - ThreadSanitizer also needs the standard library rebuilt (`-Zbuild-std`), or it
   reports false races.
+
+```bash
+cd src-tauri
+STORE_OPS=1000000 STORE_SECONDS=60 RUSTFLAGS=-Zsanitizer=address \
+  cargo +nightly test -p store --lib --tests -Zbuild-std --target <host>   # or =thread
+```
+
+The Valgrind command is in `.github/workflows/nightly.yml`. On macOS, run the built test
+with `leaks --atExit -- <test>`. On Windows, AddressSanitizer works without `-Zbuild-std`,
+but needs the folder of Visual Studio's `clang_rt.asan_dynamic-x86_64.dll` in `PATH`.
 
 **Long run (M5).** The real app works through a script: add, edit, search, expand,
 drag, archive, reload, open and close dialogs. It uses 10,000 items for 2 hours per
@@ -112,16 +123,19 @@ system, and 100,000 items for 30 minutes.
 ```mermaid
 flowchart LR
     W["Warm up: 10 minutes"] --> C["Repeat the same cycle"]
-    C --> G["Collect garbage where possible, then measure"]
+    C --> G["Put the original files back, wait, then measure"]
     G --> C
-    G --> R["Compare the first and last hour"]
+    G --> R["Compare the first and last third"]
 ```
+
+The script is `src-tauri/e2e/soak.js`; at night it runs for 30 minutes.
 
 Measured each minute: memory of **all** app processes including the web view, JS heap
 where available, DOM elements, open files or handles, and response time. The run fails if:
 
 - the app crashes, or logs a panic or an uncaught JavaScript error;
-- memory grows by more than 10% between the first and last hour after warm-up;
+- the lowest memory use grows by more than 10% between the first and last third after
+  warm-up (garbage collection moves single values by 20% and more);
 - DOM elements, files or handles do not return to their starting level after a cycle;
 - the final files differ from the expected result.
 

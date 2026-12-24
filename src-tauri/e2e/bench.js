@@ -88,8 +88,8 @@ async function bench(items, shape) {
     await app.start();
     await until('rows', () => app.run(() => !!document.querySelector('.row')), 120000);
     // Loaded once more, so that starting the web view itself is not counted.
-    await app.run(() => { window.old = true; setTimeout(() => location.reload()); });
-    await until('rows after reload', () => app.run(() => !window.old && !!document.querySelector('.row')), 120000);
+    await app.reload();
+    await until('rows after reload', () => app.run(() => !!document.querySelector('.row')), 120000);
     const open = await app.run(() => performance.getEntriesByName('app-ready')[0].startTime);
     // Starts it without waiting: a script may only run for a few seconds.
     await app.run(`() => { (${measure})().then(r => { window.result = r; }, e => { window.result = { error: String(e) }; }); }`);

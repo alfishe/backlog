@@ -287,30 +287,20 @@ function DialogHeader({ eyebrow, title, onClose, id }) {
 
 // --- Item editor (used for both edit and add) ---
 function ItemDialog({ open, mode, initial, onClose, onSubmit, recentTags = [] }) {
-  const [title, setTitle] = useStateD("");
-  const [body, setBody] = useStateD(null);
-  const [priority, setPriority] = useStateD("P2");
-  const [status, setStatus] = useStateD("open");
-  const [due, setDue] = useStateD("");
-  const [tags, setTags] = useStateD([]);
+  const [title, setTitle] = useStateD(initial?.title || "");
+  const [body, setBody] = useStateD(initial?.body || null);
+  const [priority, setPriority] = useStateD(initial?.priority || "P2");
+  const [status, setStatus] = useStateD(initial?.status || "open");
+  const [due, setDue] = useStateD(initial?.due || "");
+  const [tags, setTags] = useStateD(initial?.tags || []);
   const [tagInput, setTagInput] = useStateD("");
-  const [reason, setReason] = useStateD("");
-  const [progress, setProgress] = useStateD(0);
+  const [reason, setReason] = useStateD(initial?.reason || "");
+  const [progress, setProgress] = useStateD(initial?.progress ?? 0);
   const titleRef = useRefD(null);
 
-  useEffectD(() => {
-    if (!open) return;
-    setTitle(initial?.title || "");
-    setBody(initial?.body || null);
-    setPriority(initial?.priority || "P2");
-    setStatus(initial?.status || "open");
-    setDue(initial?.due || "");
-    setTags(initial?.tags || []);
-    setTagInput("");
-    setReason(initial?.reason || "");
-    setProgress(initial?.progress ?? 0);
-    setTimeout(() => titleRef.current?.focus(), 50);
-  }, [open, initial]);
+  // The first render already has the right values and the focus: whoever types at once
+  // would otherwise add to the previous item's text.
+  React.useLayoutEffect(() => { titleRef.current?.focus(); }, []);
 
   const addTag = (t) => {
     const v = t.trim().replace(/^#/, "");

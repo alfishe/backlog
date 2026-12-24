@@ -186,8 +186,10 @@ function App() {
   });
 
   const handleRetryLoad = async () => {
+    setIsLoading(true); // hides the old data: an edit made there now would be lost
     try { await loadBacklog(); }
     catch (e) { setLoadError(e.message); }
+    finally { setIsLoading(false); }
   };
 
   // ---- Connect to backlog.md (user-triggered, called from the connect banner) ----
@@ -462,7 +464,7 @@ function App() {
       if (e.key === '/') { e.preventDefault(); document.querySelector('.search-input')?.focus(); }
       if (e.key === 'g') setView('backlog');
       if (e.key === 'a') setView('admin');
-      if (e.key === 'n') onMutate.addRoot();
+      if (e.key === 'n') { e.preventDefault(); onMutate.addRoot(); } // or the new field gets the n
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -549,9 +551,14 @@ function App() {
         await write(backlog, archive);
         // Read back what was written, so that IDs match the files.
         const [b, a] = [await Parser.parse(backlog), await Parser.parse(archive)];
-        setData(d => ({ ...d, entries: b.entries, history }));
+        const edited = seq !== editSeqRef.current;
+        // Edits made meanwhile are not in that file: move the items in the edited tree, too.
+        setData(d => edited
+          ? { ...d, entries: makePlan(d.entries, archived.entries).entries,
+              history: [...d.history.slice(0, d.history.length - current.history.length), ...history] }
+          : { ...d, entries: b.entries, history });
         setArchiveData({ entries: a.entries, history: a.history });
-        if (seq === editSeqRef.current) {
+        if (!edited) {
           isDirtyRef.current = false;
           setSaveState({ status: 'saved', lastSaved: timestamp });
         }
@@ -782,14 +789,15 @@ function App() {
         />
       )}
 
-      <ItemDialog
-        open={!!itemDialog}
-        mode={itemDialog?.mode}
-        initial={itemDialog?.initial}
+      {itemDialog && <ItemDialog
+        key={itemDialog.itemId || itemDialog.parentId || itemDialog.mode}
+        open
+        mode={itemDialog.mode}
+        initial={itemDialog.initial}
         recentTags={recentTags}
         onClose={() => setItemDialog(null)}
         onSubmit={submitItemDialog}
-      />
+      />}
 
       <ConfirmDialog
         open={!!confirm}

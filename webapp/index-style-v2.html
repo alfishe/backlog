@@ -6162,29 +6162,22 @@ function ItemDialog({
   onSubmit,
   recentTags = []
 }) {
-  const [title, setTitle] = useStateD("");
-  const [body, setBody] = useStateD(null);
-  const [priority, setPriority] = useStateD("P2");
-  const [status, setStatus] = useStateD("open");
-  const [due, setDue] = useStateD("");
-  const [tags, setTags] = useStateD([]);
+  const [title, setTitle] = useStateD(initial?.title || "");
+  const [body, setBody] = useStateD(initial?.body || null);
+  const [priority, setPriority] = useStateD(initial?.priority || "P2");
+  const [status, setStatus] = useStateD(initial?.status || "open");
+  const [due, setDue] = useStateD(initial?.due || "");
+  const [tags, setTags] = useStateD(initial?.tags || []);
   const [tagInput, setTagInput] = useStateD("");
-  const [reason, setReason] = useStateD("");
-  const [progress, setProgress] = useStateD(0);
+  const [reason, setReason] = useStateD(initial?.reason || "");
+  const [progress, setProgress] = useStateD(initial?.progress ?? 0);
   const titleRef = useRefD(null);
-  useEffectD(() => {
-    if (!open) return;
-    setTitle(initial?.title || "");
-    setBody(initial?.body || null);
-    setPriority(initial?.priority || "P2");
-    setStatus(initial?.status || "open");
-    setDue(initial?.due || "");
-    setTags(initial?.tags || []);
-    setTagInput("");
-    setReason(initial?.reason || "");
-    setProgress(initial?.progress ?? 0);
-    setTimeout(() => titleRef.current?.focus(), 50);
-  }, [open, initial]);
+
+  // The first render already has the right values and the focus: whoever types at once
+  // would otherwise add to the previous item's text.
+  React.useLayoutEffect(() => {
+    titleRef.current?.focus();
+  }, []);
   const addTag = t => {
     const v = t.trim().replace(/^#/, "");
     if (!v) return;
@@ -7879,10 +7872,13 @@ function App() {
     });
   });
   const handleRetryLoad = async () => {
+    setIsLoading(true); // hides the old data: an edit made there now would be lost
     try {
       await loadBacklog();
     } catch (e) {
       setLoadError(e.message);
+    } finally {
+      setIsLoading(false);
     }
   };
 
@@ -8267,7 +8263,10 @@ function App() {
       }
       if (e.key === 'g') setView('backlog');
       if (e.key === 'a') setView('admin');
-      if (e.key === 'n') onMutate.addRoot();
+      if (e.key === 'n') {
+        e.preventDefault();
+        onMutate.addRoot();
+      } // or the new field gets the n
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -8381,16 +8380,22 @@ function App() {
         await write(backlog, archive);
         // Read back what was written, so that IDs match the files.
         const [b, a] = [await Parser.parse(backlog), await Parser.parse(archive)];
-        setData(d => ({
+        const edited = seq !== editSeqRef.current;
+        // Edits made meanwhile are not in that file: move the items in the edited tree, too.
+        setData(d => edited ? {
+          ...d,
+          entries: makePlan(d.entries, archived.entries).entries,
+          history: [...d.history.slice(0, d.history.length - current.history.length), ...history]
+        } : {
           ...d,
           entries: b.entries,
           history
-        }));
+        });
         setArchiveData({
           entries: a.entries,
           history: a.history
         });
-        if (seq === editSeqRef.current) {
+        if (!edited) {
           isDirtyRef.current = false;
           setSaveState({
             status: 'saved',
@@ -8638,10 +8643,11 @@ function App() {
       mode: 'view',
       initial: item
     })
-  }), /*#__PURE__*/React.createElement(ItemDialog, {
-    open: !!itemDialog,
-    mode: itemDialog?.mode,
-    initial: itemDialog?.initial,
+  }), itemDialog && /*#__PURE__*/React.createElement(ItemDialog, {
+    key: itemDialog.itemId || itemDialog.parentId || itemDialog.mode,
+    open: true,
+    mode: itemDialog.mode,
+    initial: itemDialog.initial,
     recentTags: recentTags,
     onClose: () => setItemDialog(null),
     onSubmit: submitItemDialog

@@ -80,9 +80,29 @@ describe('desktop app', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3 
     const theirs = await markdown(item('Theirs'));
     await app.add('Mine', () => fs.writeFileSync(app.file(), theirs));
     await app.click('Load from disk');
+    await app.shows('Loading…'); // an edit made now would be lost
+    assert.ok(await app.run(() => !document.querySelector('.content-title')));
     await app.close();
     assert.equal(await app.hasExited(), 0);
     assert.equal(app.read(), theirs);
+  });
+
+  test('E3: an edit made while items are being archived is kept', async t => {
+    const app = await new App(t, 'archiving', await backlog(item('Finished', { status: 'done' }), item('Open'))).start();
+    await app.click('Admin');
+    await app.click('Select all');
+    await app.run(() => { // make the moment before writing long
+      const save = Storage.saveArchive;
+      Storage.saveArchive = async function (...args) { await new Promise(done => setTimeout(done, 2500)); return save.apply(this, args); };
+    });
+    await app.click('Archive (1)');
+    await app.click('Backlog');
+    await app.add('Meanwhile');
+    await until('archived', () => fs.existsSync(app.file('archive.md')));
+    await app.close();
+    assert.equal(await app.hasExited(), 0);
+    assert.deepEqual(titles(app.read()), ['Open', 'Meanwhile']);
+    assert.deepEqual(titles(app.read('archive.md')), ['Finished']);
   });
 
   test('E4: a link is inserted without closing the item', async t => {
@@ -109,6 +129,21 @@ describe('desktop app', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3 
     await app.click('Save');
     await until('saved', () => /old textn|nold text/.test(app.read()));
     assert.deepEqual(titles(app.read()), ['Keep me']);
+  });
+
+  test('E4: a new item starts empty and takes the keys at once', async t => {
+    const app = await new App(t, 'fresh', await backlog(item('Old', { body: 'old text' }))).start();
+    await app.add('One');
+    await app.run(() => { // look at the dialog the moment it appears
+      new MutationObserver((_, observer) => {
+        const input = document.querySelector('[role=dialog] input');
+        if (!input) return;
+        observer.disconnect();
+        window.first = { title: input.value, focus: document.activeElement === input };
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    await app.shortcut('n');
+    assert.deepEqual(await until('the dialog', () => app.run(() => window.first)), { title: '', focus: true });
   });
 
   test('E4: a broken import changes nothing and says why', async t => {

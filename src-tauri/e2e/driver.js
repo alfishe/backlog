@@ -13,7 +13,7 @@ const target = process.env.CARGO_TARGET_DIR || path.join(__dirname, '..', 'targe
 const binary = process.env.E2E_APP
   || path.join(target, process.env.E2E_PROFILE || 'debug', 'personal-backlog' + (process.platform === 'win32' ? '.exe' : ''));
 
-async function until(what, check, timeout = 15000) {
+async function until(what, check, timeout = Number(process.env.E2E_TIMEOUT) || 15000) {
   const end = Date.now() + timeout;
   let last;
   while (Date.now() < end) {
@@ -35,6 +35,7 @@ function freePort() {
 class App {
   constructor(t, id, files = {}) {
     this.id  = id;
+    this.errors = ''; // what the app printed
     this.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'backlog-e2e-'));
     this.data = path.join(this.dir, 'data');
     fs.mkdirSync(this.data);
@@ -48,9 +49,10 @@ class App {
 
   spawn(port) {
     const child = spawn(binary, [], {
-      stdio: ['ignore', 'ignore', 'inherit'],
+      stdio: ['ignore', 'ignore', 'pipe'],
       env: { ...process.env, PERSONAL_BACKLOG_DIR: this.data, E2E_DIR: this.dir, E2E_ID: this.id, TAURI_WEBDRIVER_PORT: String(port) },
     });
+    child.stderr.on('data', text => { this.errors += text; process.stderr.write(text); });
     const exited = new Promise((done, fail) => { child.once('exit', done); child.once('error', fail); });
     exited.catch(() => {}); // reported by whoever waits for it
     return { child, exited };
@@ -81,6 +83,14 @@ class App {
 
   // Run a function in the page.
   run(fn, ...args) { return this.command('POST', '/execute/sync', { script: `return (${fn}).apply(null, arguments)`, args }); }
+
+  // Load the page again and wait for it. The delay lets the answer to this command get out:
+  // without it, WebView2 loses one in five.
+  async reload() {
+    await this.run(() => { window.old = true; setTimeout(() => location.reload(), 300); });
+    await this.command('POST', '/timeouts', { script: 3000 }); // see start()
+    await until('the page is loaded again', () => this.run(() => !window.old && !!document.querySelector('.content-title')));
+  }
 
   find(css) {
     return until(css, async () => (await this.command('POST', '/element', { using: 'css selector', value: css }))[ELEMENT]);

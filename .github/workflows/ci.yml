@@ -53,6 +53,8 @@ jobs:
         working-directory: web
       - run: cargo test --workspace --locked
         working-directory: src-tauri
+        env:
+          STORE_OPS: 10000
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
         working-directory: src-tauri
       - run: cargo build --release --features e2e --locked
