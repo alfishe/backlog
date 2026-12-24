@@ -42,12 +42,17 @@ function buildEmptyData() {
   };
 }
 
+const NO_ITEMS = [];
+
 function App() {
   const [data, renderData]          = useStateMain(buildEmptyData);
   const [storageMode, setStorageMode] = useStateMain('local'); // 'api' | 'direct' | 'local'
   const [isLoading, setIsLoading]   = useStateMain(true);
   const [view, setView]             = useStateMain('backlog');
   const [filters, setFilters]       = useStateMain({ statuses: [], priorities: [], tags: [], dueRange: null, scope: 'all', text: '' });
+  // One item opened to see only what is in it: { path, filters, expanded }. `path` has the IDs from
+  // the top, `filters` are those to return to, `expanded` is like expandedMap, but all is open first.
+  const [openedState, setOpenedState] = useStateMain(null);
   const [expandedMap, setExpandedMap] = useStateMain(() => loadLocalState()?.expandedMap ?? {});
   const [saveState, setSaveState]   = useStateMain({ status: 'idle', lastSaved: data.health?.lastSave || null });
   const [toast, setToast]           = useStateMain(null);
@@ -398,6 +403,9 @@ function App() {
     reorder: (draggedId, targetId) => edit(items => moveBefore(items, draggedId, targetId),
       [{ itemId: draggedId, action: 'item_reordered', details: `dropped before ${targetId}` }], 'Reordered'),
 
+    addNote: (id, text) => edit(items => editItem(items, id, it => ({ ...it, notes: withNote(it.notes, text) })),
+      [{ itemId: id, action: 'note_added', details: 'on the page of the item' }], 'Note added'),
+
     addChild: (parentId) => setItemDialog({ mode: 'add-child', parentId, initial: null }),
     addRoot:  ()         => setItemDialog({ mode: 'add',       parentId: null, initial: null }),
 
@@ -433,6 +441,7 @@ function App() {
       const log = [];
       if (it && it.status !== vals.status)     log.push({ itemId: id, action: 'status_changed',   details: `${it.status} → ${vals.status}` });
       if (it && it.priority !== vals.priority) log.push({ itemId: id, action: 'priority_changed', details: `${it.priority} → ${vals.priority}` });
+      if (it && vals.notes.some(n => !it.notes?.some(o => o.at === n.at))) log.push({ itemId: id, action: 'note_added', details: 'in the dialog' });
       edit(items => editItem(items, id, old => ({ ...old, ...vals })), log, 'Saved');
     } else {
       const parentId = itemDialog.mode === 'add-child' ? itemDialog.parentId : null;
@@ -447,36 +456,85 @@ function App() {
         ? editItem(items, parentId, old => ({ ...old, children: [...siblings, node] }))
         : [...items, node],
         [{ itemId: node.id, action: 'item_created', details: vals.title }], 'Added');
-      if (parent) setExpandedMap(m => ({ ...m, [parentId]: true }));
+      if (parent) changeExpanded({ [parentId]: true });
     }
     setItemDialog(null);
   };
 
-  const setExpanded = (id, val) => setExpandedMap(m => ({ ...m, [id]: val }));
+  // Mark items for a moment, and scroll to the first.
+  const mark = (ids) => {
+    const at = Date.now();
+    setShown({ ids, at });
+    setTimeout(() => setShown(s => s?.at === at ? null : s), 2500);
+  };
 
-  const tagsList = useMemoMain(() => allTags(data.entries),          [data.entries]);
-  const counts   = useMemoMain(() => countByStatus(data.entries),    [data.entries]);
+  // ---- One item opened ----
+  const opened  = useMemoMain(() => openedItem(data.entries, openedState?.path), [data.entries, openedState?.path]);
+  const entries = opened ? opened.item.children || NO_ITEMS : data.entries; // what the page is about
+  // Edits made here go to the map that is in use.
+  const changeExpanded = (change) => opened
+    ? setOpenedState(o => o && { ...o, expanded: { ...o.expanded, ...change } })
+    : setExpandedMap(m => ({ ...m, ...change }));
+  const setExpanded = (id, val) => changeExpanded({ [id]: val });
+
+  // Show one item with everything in it, or the whole backlog with null. Filters would hide a
+  // part of it, so they start empty, and come back on the way out.
+  const openItem = (id) => {
+    const all = latestData.current.entries;
+    const parents = id ? parentsOf(all, id) : null;
+    const from = openedState?.path || [];
+    setView('backlog');
+    if (!parents) {
+      if (openedState) setFilters(openedState.filters);
+      setOpenedState(null);
+      setExpandedMap(m => ({ ...m, ...Object.fromEntries(from.slice(0, -1).map(p => [p, true])) }));
+    } else {
+      setOpenedState(o => ({ path: [...parents.map(p => p.id), id], filters: o ? o.filters : filters, expanded: o ? o.expanded : {} }));
+      setFilters(NO_FILTERS);
+    }
+    document.querySelector('.content-scroll')?.scrollTo(0, 0);
+    // On the way up, go on at the item that was open.
+    if (from.length && (!id || from.slice(0, -1).includes(id))) mark([from.at(-1)]);
+  };
+  const openParent = () => openItem(opened?.parents.at(-1)?.id ?? null);
+  // The item was deleted, archived or renamed on disk: go on with what is still there.
+  useEffectMain(() => {
+    if (!openedState || isLoading) return;
+    const id = opened?.item.id;
+    if (id !== openedState.path.at(-1)) openItem(id ?? null);
+  }, [opened, isLoading]);
+  // New items belong into what is on screen, as long as there is a level left for them.
+  const canAdd = !opened || opened.parents.length + 1 < MAX_LEVELS;
+  const addHere = () => { if (canAdd) opened ? onMutate.addChild(opened.item.id) : onMutate.addRoot(); };
+
+  const tagsList = useMemoMain(() => allTags(entries),          [entries]);
+  const counts   = useMemoMain(() => countByStatus(entries),    [entries]);
 
   // Typing stays quick in a large backlog: the list may follow a moment later.
   const shownFilters = React.useDeferredValue(filters);
   const query   = shownFilters.text?.trim() || '';
   const topOnly = shownFilters.scope === 'top';
-  const matches = useMemoMain(() => matchItems(data.entries, shownFilters), [data.entries, shownFilters]);
-  const rows    = useMemoMain(() => flattenRows(data.entries, {
-    matches, topOnly, expandedMap, searching: !!query, byPriority: tweaks.sort_mode === 'priority',
-  }), [data.entries, matches, topOnly, expandedMap, query, tweaks.sort_mode]);
+  const matches = useMemoMain(() => matchItems(entries, shownFilters), [entries, shownFilters]);
+  const openMap = opened ? openedState.expanded : expandedMap;
+  const level   = opened ? opened.parents.length + 2 : 1;
+  const rows    = useMemoMain(() => flattenRows(entries, {
+    matches, topOnly, expandedMap: openMap, searching: !!query, byPriority: tweaks.sort_mode === 'priority', level, open: !!opened,
+  }), [entries, matches, topOnly, openMap, query, tweaks.sort_mode, level]);
 
-  const totalCount    = useMemoMain(() => countAll(data.entries), [data.entries]);
+  const allCount      = useMemoMain(() => countAll(data.entries), [data.entries]);
+  const totalCount    = useMemoMain(() => countAll(entries), [entries]);
   const filteredCount = topOnly ? rows.length : matches ? matches.size : totalCount;
   const archiveMatchCount = useMemoMain(() => {
-    if (!query) return 0;
+    if (!query || opened) return 0;
     const q = query.toLowerCase();
     let count = 0;
     walkTree(archiveData.entries, (item) => { if (searchText(item).includes(q)) count++; });
     return count;
-  }, [query, archiveData.entries]);
+  }, [query, !opened, archiveData.entries]);
 
   // ---- Keyboard shortcuts ----
+  const shortcutsRef = useRefMain();
+  shortcutsRef.current = { addHere, openParent: opened && view === 'backlog' ? openParent : null };
   useEffectMain(() => {
     const onKey = (e) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -485,7 +543,8 @@ function App() {
       if (e.key === '/') { e.preventDefault(); document.querySelector('.search-input')?.focus(); }
       if (e.key === 'g') setView('backlog');
       if (e.key === 'a') setView('admin');
-      if (e.key === 'n') { e.preventDefault(); onMutate.addRoot(); } // or the new field gets the n
+      if (e.key === 'n') { e.preventDefault(); shortcutsRef.current.addHere(); } // or the new field gets the n
+      if (e.key === 'Escape') shortcutsRef.current.openParent?.();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -653,14 +712,16 @@ function App() {
     const entries = latestData.current.entries;
     const open = {};
     for (const id of ids) for (const parent of parentsOf(entries, id) || []) open[parent.id] = true;
-    const at = Date.now();
+    // An opened item stays open if it contains the first one.
+    const inside = openedState && (parentsOf(entries, ids[0]) || []).some(p => p.id === openedState.path.at(-1));
     ReactDOM.flushSync(() => {
       setView('backlog');
-      if (always) setFilters(f => isListed(entries, f, ids[0]) ? f : NO_FILTERS);
-      setExpandedMap(m => ({ ...m, ...open }));
-      setShown({ ids, at });
+      if (openedState && !inside) openItem(null);
+      if (always) setFilters(f => isListed(inside ? findItem(entries, openedState.path.at(-1)).children : entries, f, ids[0]) ? f : NO_FILTERS);
+      if (inside) setOpenedState(o => ({ ...o, expanded: { ...o.expanded, ...open } }));
+      else setExpandedMap(m => ({ ...m, ...open }));
+      mark(ids);
     });
-    setTimeout(() => setShown(s => s?.at === at ? null : s), 2500);
   };
   const isListed = (entries, filters, id) => {
     if (filters.scope === 'top') return entries.some(it => it.id === id);
@@ -691,7 +752,7 @@ function App() {
 
   agentAppRef.current = {
     data: () => latestData.current, dirty: () => isDirtyRef.current,
-    view, filters, rows, tweaks, saveState, build, settled: shownFilters === filters && !isLoading,
+    view, filters, rows, opened, tweaks, saveState, build, settled: shownFilters === filters && !isLoading,
     open: {
       dialog:   itemDialog && { mode: itemDialog.mode, itemId: itemDialog.itemId || itemDialog.parentId },
       question: !!confirm || importExportOpen,
@@ -706,22 +767,33 @@ function App() {
     forceSave: () => triggerSave('Saved by an agent'),
     typing: () => Date.now() - searchedAtRef.current < 3000,
     edit, saveAll, show: showItems, playDialog, playQuestion,
-    renameExpanded: (ids) => setExpandedMap(m => {
-      const next = { ...m };
-      for (const [old, id] of Object.entries(ids)) if (old !== id && old in m) { next[id] = m[old]; delete next[old]; }
-      return next;
-    }),
+    renameExpanded: (ids) => {
+      const rename = (m) => {
+        const next = { ...m };
+        for (const [old, id] of Object.entries(ids)) if (old !== id && old in m) { next[id] = m[old]; delete next[old]; }
+        return next;
+      };
+      setExpandedMap(rename);
+      setOpenedState(o => {
+        const id = o && (ids[o.path.at(-1)] ?? o.path.at(-1));
+        const parents = o && parentsOf(latestData.current.entries, id);
+        return parents ? { ...o, path: [...parents.map(p => p.id), id], expanded: rename(o.expanded) } : o;
+      });
+    },
     loadArchive: readArchive, archive: archiveItems, restore: restoreItems,
     listBackups: () => Storage.listBackups(), restoreBackup,
-    set: ({ page, settings, filters, expanded }) => ReactDOM.flushSync(() => {
+    set: ({ page, settings, filters, expanded, open }) => ReactDOM.flushSync(() => {
+      if (open !== undefined) openItem(open || null);
       if (page)    setView(page);
       if (Object.keys(settings).length) setTweak(settings);
       if (filters) setFilters(f => ({ ...f, ...filters }));
-      if (Object.keys(expanded).length) setExpandedMap(m => ({ ...m, ...expanded }));
+      if (!Object.keys(expanded).length) return;
+      if (open || (open === undefined && openedState)) setOpenedState(o => o && { ...o, expanded: { ...o.expanded, ...expanded } });
+      else setExpandedMap(m => ({ ...m, ...expanded }));
     }),
   };
   useEffectMain(() => {
-    if (agentAccess?.url) Storage.backend.agentEvent('backlog.changed', { items: totalCount }).catch(e => console.error(e));
+    if (agentAccess?.url) Storage.backend.agentEvent('backlog.changed', { items: allCount }).catch(e => console.error(e));
   }, [data.entries]);
 
   const saveLabel  = saveState.status === 'saving' ? 'Saving…'
@@ -813,9 +885,12 @@ function App() {
             <div className="content-sticky">
               <div className="content-head">
                 <div>
-                  <div className="eyebrow">Backlog</div>
+                  {opened ? <Breadcrumbs opened={opened} onOpen={openItem}/> : <div className="eyebrow">Backlog</div>}
                   <h1 className="content-title">
-                    {hasFilters ? (
+                    {opened && <span className="opened-title">{opened.item.title}</span>}
+                    {opened ? (
+                      <small>{hasFilters ? `${filteredCount} of ` : ''}{totalCount} items inside</small>
+                    ) : hasFilters ? (
                       <>
                         {filteredCount} of {totalCount} items
                         {archiveMatchCount > 0 && <> · {archiveMatchCount} in archive</>}
@@ -832,9 +907,16 @@ function App() {
                     <button className={`seg-btn ${tweaks.sort_mode === 'manual' ? 'active' : ''}`}
                       onClick={() => setTweak('sort_mode', 'manual')}>Manual</button>
                   </div>
-                  <button className="btn-primary" onClick={onMutate.addRoot}>
-                    <Icon name="plus" size={12}/> New item
-                  </button>
+                  {opened && (
+                    <button aria-label="Edit details of the opened item" className="btn-secondary" onClick={() => onMutate.editItem(opened.item.id)}>
+                      <Icon name="edit" size={12}/> Edit
+                    </button>
+                  )}
+                  {canAdd && (
+                    <button className="btn-primary" onClick={addHere}>
+                      <Icon name="plus" size={12}/> {opened ? 'New sub-item' : 'New item'}
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -851,13 +933,14 @@ function App() {
                 <span className="legend-sep">·</span>
                 <span className="legend-hint">
                   {tweaks.sort_mode === 'manual' ? <>Drag rows to reorder · </> : <>Auto-sorted by priority · drag/arrows reorder within priority · </>}
-                  <kbd>/</kbd> search · <kbd>n</kbd> new
+                  click a title to open it · <kbd>/</kbd> search · <kbd>n</kbd> new{opened && <> · <kbd>Esc</kbd> back</>}
                 </span>
               </div>
             </div>
 
             <div className="content-scroll">
-              {rows.length === 0 ? (
+              {opened && <OpenedItem item={opened.item} statusStyle={tweaks.status_style} onEdit={onMutate.editItem} onAddNote={onMutate.addNote} key={opened.item.id}/>}
+              {rows.length === 0 && opened && !hasFilters ? null : rows.length === 0 ? (
                 <div className="empty-state">
                   <div className="empty-glyph">∅</div>
                   <div>{hasFilters ? 'No items match these filters.' : 'No items yet. Press n or click "+ New item" to start.'}</div>
@@ -866,13 +949,14 @@ function App() {
                 <BacklogTree
                   rows={rows}
                   setExpanded={setExpanded}
+                  onOpen={openItem}
                   onMutate={onMutate}
                   query={query}
                   statusStyle={tweaks.status_style}
                   shown={shown}
                 />
               )}
-              {query && (
+              {query && !opened && (
                 <ArchiveSearchResults
                   query={query}
                   archiveEntries={archiveData.entries}

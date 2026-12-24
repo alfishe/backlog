@@ -47,6 +47,7 @@ function StatusPopover({ value, style, onChange, onClose, anchorRect }) {
 
 // Detail popover shown after the mouse rests on a row for HOVER_PEEK_DELAY ms.
 const HOVER_PEEK_DELAY = 1000;
+const DOUBLE_CLICK_DELAY = 250;
 
 function ItemPeek({ item, statusStyle, anchor }) {
   const ref = useRef(null);
@@ -102,13 +103,14 @@ function ItemPeek({ item, statusStyle, anchor }) {
         </>)}
       </dl>
       {bodyHtml && <div className="peek-body rte-editor" dangerouslySetInnerHTML={{ __html: bodyHtml }}/>}
+      {item.notes?.length > 0 && <div className="peek-body"><NoteList notes={item.notes.slice(-1)}/></div>}
     </div>
   );
 }
 
 // Single tree row. `actions` never changes, so a row renders again only if its own data does.
 const ItemRow = React.memo(function ItemRow({ item, depth, expanded, hasChildren, statusStyle, actions,
-  canMoveUp, canMoveDown, dimmed, query, dropTarget, marked }) {
+  level, canMoveUp, canMoveDown, dimmed, query, dropTarget, marked }) {
   const [statusOpen, setStatusOpen] = useState(false);
   const [priOpen, setPriOpen] = useState(false);
   const [peek, setPeek] = useState(null); // { x, y } once the mouse has rested for HOVER_PEEK_DELAY
@@ -123,7 +125,14 @@ const ItemRow = React.memo(function ItemRow({ item, depth, expanded, hasChildren
     setPeek(null);
     peekTimer.current = setTimeout(() => setPeek({ x, y }), HOVER_PEEK_DELAY);
   };
-  useEffect(() => () => clearTimeout(peekTimer.current), []);
+  // A click opens the item. It waits a moment, because a double click edits it.
+  const clickTimer = useRef(null);
+  const openSoon = (e) => {
+    clearTimeout(clickTimer.current);
+    if (e.detail === 0) actions.open(item.id); // not from a mouse
+    if (e.detail === 1) clickTimer.current = setTimeout(() => actions.open(item.id), DOUBLE_CLICK_DELAY);
+  };
+  useEffect(() => () => { clearTimeout(peekTimer.current); clearTimeout(clickTimer.current); }, []);
   useEffect(() => { if (statusOpen || priOpen) clearPeek(); }, [statusOpen, priOpen]);
 
   const overdue = isOverdue(item);
@@ -195,9 +204,15 @@ const ItemRow = React.memo(function ItemRow({ item, depth, expanded, hasChildren
         )}
       </span>
 
-      <span className={`title ${isDone ? "done" : ""}`} onDoubleClick={() => actions.edit(item.id)}>
+      <span className={`title ${isDone ? "done" : ""}`} role="button" tabIndex={0}
+        onClick={openSoon} onDoubleClick={() => actions.edit(item.id)}
+        onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); actions.open(item.id); } }}>
         {renderTitle()}
       </span>
+
+      {item.notes?.length > 0 && (
+        <span className="note-mark" title={`${item.notes.length} note${item.notes.length > 1 ? "s" : ""}`}><Icon name="note" size={12}/>{item.notes.length}</span>
+      )}
 
       {shouldShowProgress(item) && (
         <ProgressGauge value={progressFor(item)} />
@@ -227,7 +242,7 @@ const ItemRow = React.memo(function ItemRow({ item, depth, expanded, hasChildren
           <svg width="14" height="14" viewBox="0 0 16 16"><polyline points="4,6 8,11 12,6" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg>
         </button>
         <span className="action-sep"/>
-        {depth < 3 && (
+        {level < 4 && (
           <button className="icon-btn" onClick={() => actions.addChild(item.id)} data-tip="Add sub-item" aria-label="Add sub-item">
             <Icon name="addChild" size={14}/>
           </button>
@@ -249,7 +264,7 @@ const OVERSCAN = 12;
 // The visible rows of the tree. Only those on screen are in the DOM: the space of the
 // others is filled with empty blocks. This needs all rows to have the same height.
 // `shown` ({ ids, at }) marks these items and scrolls to the first.
-function BacklogTree({ rows, setExpanded, onMutate, query, statusStyle, shown: target }) {
+function BacklogTree({ rows, setExpanded, onOpen, onMutate, query, statusStyle, shown: target }) {
   const treeRef = useRef(null);
   const [rowHeight, setRowHeight] = useState(39);
   const [range, setRange]         = useState([0, 60]); // first row, and the one after the last
@@ -258,13 +273,14 @@ function BacklogTree({ rows, setExpanded, onMutate, query, statusStyle, shown: t
   const [focusedId, setFocusedId] = useState(null);
 
   const latest = useRef();
-  latest.current = { setExpanded, onMutate, draggedId, rowHeight };
+  latest.current = { setExpanded, onOpen, onMutate, draggedId, rowHeight };
 
   const actions = useMemo(() => {
     const mutate = (name) => (...args) => latest.current.onMutate[name](...args);
     const endDrag = () => { setDraggedId(null); setDropTargetId(null); };
     return {
       toggle:      (id, open) => latest.current.setExpanded(id, open),
+      open:        (id) => latest.current.onOpen(id),
       setStatus:   mutate('setStatus'),
       setPriority: mutate('setPriority'),
       move:        mutate('moveWithinPriority'),
@@ -381,4 +397,63 @@ function BacklogTree({ rows, setExpanded, onMutate, query, statusStyle, shown: t
   );
 }
 
-window.BacklogTree = BacklogTree;
+// Notes, newest first. With onRemove, each has a button for that.
+function NoteList({ notes, onRemove }) {
+  return (
+    <ul className="notes">
+      {[...notes].reverse().map(n => (
+        <li key={n.at}>
+          <div className="note-head">
+            <time dateTime={n.at}>{new Date(n.at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}</time>
+            {onRemove && <button type="button" onClick={() => onRemove(n.at)} aria-label="Remove note" title="Remove note">×</button>}
+          </div>
+          <div className="rte-editor note-text" dangerouslySetInnerHTML={{ __html: MarkdownUtils.toHtml(n.text) }}/>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+// What an opened item says itself, above the list of what is in it.
+function OpenedItem({ item, statusStyle, onEdit, onAddNote }) {
+  const [note, setNote] = useState("");
+  const addNote = () => { if (note.trim()) { onAddNote(item.id, note); setNote(""); } };
+  const status = STATUS_BY_KEY[item.status];
+  const total = countAll(item.children || []);
+  const done  = total && countByStatus(item.children).done;
+  return (
+    <article className="opened">
+      <div className="opened-meta">
+        <span className="opened-status"><StatusIcon status={item.status} style={statusStyle} size={14}/> {status.label}</span>
+        <span className={`pri pri-${item.priority}`}>{item.priority === "P0" && <span className="p0-dot"/>}{item.priority}</span>
+        {shouldShowProgress(item) && <ProgressGauge value={progressFor(item)}/>}
+        {item.due && <span className={`due ${isOverdue(item) ? "overdue" : ""}`}>{item.due} · {dueRelative(item)}</span>}
+        {total > 0 && <span className="muted">{done} of {total} done</span>}
+        {item.tags?.length > 0 && <span className="tags">{item.tags.map(t => <span key={t} className="tag">#{t}</span>)}</span>}
+      </div>
+      {item.reason && <div className="opened-reason">↳ {item.reason}</div>}
+      {item.body
+        ? <div className="rte-editor opened-body" onDoubleClick={() => onEdit(item.id)} dangerouslySetInnerHTML={{ __html: MarkdownUtils.toHtml(item.body) }}/>
+        : <div className="muted opened-body">No details.</div>}
+      <div className="note-add">
+        <textarea className="text-input" rows={1} value={note} aria-label="New note" placeholder="Add a note: what was tried, found, agreed…"
+          onChange={(e) => setNote(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); addNote(); } }}/>
+        <button type="button" className="btn-secondary" disabled={!note.trim()} onClick={addNote}>Add note</button>
+      </div>
+      {item.notes?.length > 0 && <NoteList notes={item.notes}/>}
+    </article>
+  );
+}
+
+// The way to the opened item. Every step can be clicked.
+function Breadcrumbs({ opened: { parents }, onOpen }) {
+  return (
+    <nav className="crumbs" aria-label="Path">
+      <button type="button" aria-label="Backlog path" onClick={() => onOpen(null)}>Backlog</button>
+      {parents.map(p => <React.Fragment key={p.id}><span aria-hidden="true">›</span><button type="button" onClick={() => onOpen(p.id)}>{p.title}</button></React.Fragment>)}
+    </nav>
+  );
+}
+
+Object.assign(window, { BacklogTree, OpenedItem, Breadcrumbs, NoteList });

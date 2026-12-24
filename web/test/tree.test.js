@@ -6,7 +6,7 @@ const { loadApp, item, plain, random } = require('./load');
 const { generate } = require('./generate');
 
 const { Parser, assignIds, walkTree, findItem, isOverdue, daysBetween, parseDate, PRIORITIES,
-  editItem, removeItem, moveItem, moveBefore, matchItems, flattenRows } = loadApp();
+  editItem, removeItem, moveItem, moveBefore, matchItems, flattenRows, openedItem } = loadApp();
 
 const old = {
   filter(items, f) {
@@ -155,4 +155,19 @@ test('J1: an item with 200,000 sub-items can be saved', async () => {
   const { entries, checksumOk } = await Parser.parse(text);
   assert.equal(entries[0].children.length, 200000);
   assert.ok(checksumOk);
+});
+
+test('F1: an opened item shows what is in it, or its nearest parent once it is gone', () => {
+  const entries = [item('A'), item('B', { children: [item('C', { collapsed: true, children: [item('D')] }), item('E')] })];
+  assignIds(entries);
+  const [, b] = entries, [c, e] = b.children, d = c.children[0];
+  const at = path => { const o = openedItem(entries, path); return o && [o.item.title, ...o.parents.map(p => p.title)]; };
+  assert.deepEqual(at([b.id, c.id, d.id]), ['D', 'B', 'C']);
+  assert.deepEqual(at([b.id, 'gone', 'gone too']), ['B']);
+  assert.equal(at(['gone']), null);
+  assert.equal(openedItem(entries, undefined), null);
+  const rows = (options) => flattenRows(b.children, { level: 2, ...options }).map(r => `${r.item.title}${r.level}${r.depth}`);
+  assert.deepEqual(plain(rows({ open: true })), ['C20', 'D31', 'E20'], 'everything is open at first');
+  assert.deepEqual(plain(rows({ open: true, expandedMap: { [c.id]: false } })), ['C20', 'E20']);
+  assert.deepEqual(plain(rows({})), ['C20', 'E20']);
 });

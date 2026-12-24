@@ -31,7 +31,7 @@ inline const json::Value& tools() {
      "detail": {"type": "string", "enum": ["brief", "full"], "default": "brief"},
      "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20}}}},
   {"name": "invoke",
-   "description": "Call a method found with search: {\"name\":\"items.get\",\"arguments\":{\"id\":\"i-1a2b\"}}. Returns its JSON result; a failure comes back with isError and what to change. Long answers are cut to max_chars.",
+   "description": "Call a method found with search: {\"name\":\"items.get\",\"arguments\":{\"id\":\"i-1a2b\"}}. Returns its JSON result; a failure comes back with isError and what to change. A long answer comes in pages: 'more' says how much is left and how to go on.",
    "inputSchema": {"type": "object", "required": ["name"], "properties": {
      "name": {"type": "string"},
      "arguments": {"type": "object", "default": {}},

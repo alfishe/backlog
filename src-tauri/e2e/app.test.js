@@ -354,6 +354,132 @@ describe('desktop app', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3 
     assert.equal(titles(app.read()).length, 400);
   });
 
+  test('F1: a click on a title opens the item with everything in it, at any level', async t => {
+    const deep = item('Feature', { children: [item('Task 1', { status: 'done', progress: 100, body: 'Checked **twice**' }), item('Task 2')] });
+    const app = await new App(t, 'open', await backlog(
+      item('Other', { children: [item('Task 1')] }),
+      item('ZZ9000', { body: 'A graphics card', priority: 'P0', children: [item('Epic', { collapsed: true, children: [deep] }), item('Driver', { status: 'cancelled' })] }),
+    )).start();
+    const page = () => app.run(() => ({
+      title: document.querySelector('.opened-title')?.innerText ?? null,
+      crumbs: [...document.querySelectorAll('.crumbs button')].map(b => b.innerText),
+      rows: [...document.querySelectorAll('.row .title')].map(x => x.innerText),
+    }));
+    const shows = async (title, crumbs, rows) => {
+      await until(`${title} is open`, async () => (await page()).title === title);
+      assert.deepEqual(await page(), { title, crumbs, rows });
+    };
+    // A real click of the driver, so that the page gets it like from a mouse.
+    const open = async (title) => {
+      const xpath = `//span[contains(@class,"title") and @role="button" and .="${title}"]`;
+      const element = await until(title, () => app.command('POST', '/element', { using: 'xpath', value: xpath }));
+      await app.command('POST', `/element/${Object.values(element)[0]}/click`, {});
+    };
+
+    // Found with a search and a filter that hide most of it.
+    await app.click('Open');
+    await app.type('.search-input', 'zz9000');
+    await until('found', async () => (await page()).rows.join() === 'ZZ9000');
+    await open('ZZ9000');
+    await shows('ZZ9000', ['Backlog'], ['Epic', 'Feature', 'Task 1', 'Task 2', 'Driver']);
+    await app.shows('A graphics card');
+    await open('Epic');
+    await shows('Epic', ['Backlog', 'ZZ9000'], ['Feature', 'Task 1', 'Task 2']);
+    await open('Feature');
+    await shows('Feature', ['Backlog', 'ZZ9000', 'Epic'], ['Task 1', 'Task 2']);
+    await open('Task 1');
+    await shows('Task 1', ['Backlog', 'ZZ9000', 'Epic', 'Feature'], []);
+    await app.shows('Checked twice');
+    assert.ok(await app.run(() => ![...document.querySelectorAll('button')].some(b => b.innerText.trim() === 'New sub-item')), 'no fifth level');
+
+    // Up one level, a new item in what is open, and a rename that changes the ID.
+    await app.shortcut('Escape');
+    await shows('Feature', ['Backlog', 'ZZ9000', 'Epic'], ['Task 1', 'Task 2']);
+    await app.shortcut('n');
+    await app.type('[role=dialog] input', 'Task 3');
+    await app.click('Create item');
+    await until('saved', () => /^ {6}- \[ \] \[P2\] Task 3/m.test(app.read()));
+    await shows('Feature', ['Backlog', 'ZZ9000', 'Epic'], ['Task 1', 'Task 2', 'Task 3']);
+    await app.click('Edit details of the opened item');
+    await app.type('[role=dialog] input', ' two');
+    await app.click('Save changes');
+    await until('renamed', async () => /two/.test((await page()).title));
+    await app.shortcut('Escape'); // the dialog is closed, so this goes up
+    await until('Epic is open', async () => (await page()).title === 'Epic');
+
+    // The search and the filter are back on the way out.
+    await app.click('Backlog path');
+    await until('the whole backlog', async () => (await page()).title === null);
+    assert.equal(await app.run(() => document.querySelector('.search-input').value), 'zz9000');
+    assert.deepEqual((await page()).rows, ['ZZ9000']);
+  });
+
+  test('F1: an opened item that goes away leaves its parent open', async t => {
+    const app = await new App(t, 'open-gone', await backlog(item('P', { children: [item('E', { children: [item('T')] })] }), item('Q'))).start();
+    const find = async title => (await app.agent('items.find', { query: title })).items.find(x => x.title === title).id;
+    const opened = async () => (await app.agent('view.get')).opened?.title ?? null;
+    await app.agent('view.set', { mode: 'quiet', open: await find('E') });
+    assert.deepEqual([await opened(), (await app.agent('view.get')).opened.path], ['E', ['P']]);
+    await app.agent('items.edit', { ids: [await find('P')], title: 'P2' }); // changes all IDs below
+    assert.equal(await opened(), 'E');
+    await app.agent('items.delete', { ids: [await find('E')] });
+    await until('the parent', async () => await opened() === 'P2');
+    await app.agent('items.delete', { ids: [await find('P2')] });
+    await until('the backlog', async () => await opened() === null);
+    await assert.rejects(app.agent('view.set', { open: 'nope' }), { code: 'not_found' });
+  });
+
+  test('F2: notes in the dialog, on the page of an item, in the search and in the archive', async t => {
+    const app = await new App(t, 'notes', await backlog(item('Other'), item('Ship', { status: 'done', progress: 100, body: 'Details' }))).start();
+    const noteTexts = () => app.run(() => [...document.querySelectorAll('.opened .note-text')].map(x => x.innerText.trim()));
+    const inFile = name => app.read(name).match(/^ +>> .*$/gm)?.map(l => l.trim()).filter(l => !/>> \*\*\d{4}-.*Z\*\*$/.test(l)) || [];
+    const times = () => app.read().match(/>> \*\*\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\*\*$/gm)?.length || 0;
+
+    // A new item with a note. n in the field is a letter there, not a shortcut.
+    await app.click('New item');
+    await app.type('[role=dialog] input', 'Ferry');
+    await app.type('[role=dialog] textarea', 'number nine');
+    await app.click('Create item');
+    await until('saved', () => inFile().join() === '>> number nine');
+
+    // On the page of the item: at once, newest first.
+    await app.agent('view.set', { mode: 'quiet', open: (await app.agent('items.find', { query: 'ship' })).items[0].id });
+    await app.type('.note-add textarea', 'first try');
+    await app.click('Add note');
+    await app.type('.note-add textarea', '**second** <img src=x onerror="window.hacked=1">');
+    await app.click('Add note');
+    await until('both notes', async () => (await noteTexts()).length === 2);
+    const shown = await noteTexts();
+    assert.ok(shown[0].startsWith('second') && shown[1] === 'first try', shown.join('|'));
+    await until('saved', () => times() === 3);
+    if (process.env.E2E_SHOT) fs.writeFileSync(process.env.E2E_SHOT, Buffer.from(await app.command('GET', '/screenshot'), 'base64'));
+
+    // The dialog removes one and adds one, and closing it without saving does neither.
+    await app.click('Edit details of the opened item');
+    await app.click('Remove note'); // the last one: the oldest
+    await app.click('Cancel');
+    assert.equal((await noteTexts()).length, 2);
+    await app.click('Edit details of the opened item');
+    await app.click('Remove note');
+    await app.type('[role=dialog] textarea', 'third try');
+    await app.click('Save changes');
+    await until('saved', () => /third try/.test(app.read()) && !/first try/.test(app.read()));
+    assert.ok(app.read().includes('  > Details\n  >> **'));
+    assert.equal(await app.run(() => window.hacked), null);
+
+    // The search, the mark in the row, and the way through the archive.
+    await app.shortcut('Escape');
+    await app.type('.search-input', 'third try');
+    await until('found', () => app.run(() => [...document.querySelectorAll('.row')].map(r => r.querySelector('.title').innerText + r.querySelector('.note-mark').innerText).join() === 'Ship2'));
+    const before = inFile().filter(l => !/nine/.test(l));
+    const [{ id }] = (await app.agent('items.find', { query: 'ship' })).items;
+    const { archived } = await app.agent('archive.add', { ids: [id] });
+    assert.deepEqual(inFile('archive.md'), before);
+    assert.equal((await app.agent('archive.get', { id: archived[0].id })).notes.length, 2);
+    await app.agent('archive.restore', { ids: [archived[0].id] });
+    assert.deepEqual(inFile().filter(l => !/nine/.test(l)), before);
+  });
+
   test('E7: hostile text runs nothing, and the page stays in the app', async t => {
     const body = '[x](a" onfocus="window.hacked=1" autofocus="1) ![x](x" onerror="window.hacked=2)\n\n<img src=x onerror="window.hacked=3">';
     const app = await new App(t, 'hostile', await backlog(item('<img src=x onerror="window.hacked=4">', { body }))).start();

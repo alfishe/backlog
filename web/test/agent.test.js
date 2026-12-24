@@ -113,7 +113,10 @@ test('A3: finding gives pages, paths and only what is set', () => {
   const found = plain(findItems(entries, { query: 'BUG' }, false));
   assert.equal(found.total, 2);
   assert.deepEqual(found.items[0], { id: entries[1].children[0].id, title: 'Fix bug', status: 'open', priority: 'P1', path: ['Work'], tags: ['ui'], has_body: true });
-  assert.equal(findItems(entries, { query: 'bug', limit: 1, offset: 1 }, false).items[0].title, 'Bug two');
+  assert.equal(found.more, undefined);
+  assert.deepEqual(plain(findItems(entries, { query: 'bug', limit: 1 }, false).more), { left: 1, next_offset: 1 });
+  const last = findItems(entries, { query: 'bug', limit: 1, offset: 1 }, false);
+  assert.deepEqual([last.items[0].title, last.more], ['Bug two', undefined]);
   assert.equal(findItems(entries, { status: ['done'], parent: entries[1].id }, false).items[0].path[0], 'Work');
   assert.equal(findItems(entries, {}, true).items[0].title, 'Work');
   assert.equal(findItems(entries, { parent: entries[1].id }, false).total, 2);

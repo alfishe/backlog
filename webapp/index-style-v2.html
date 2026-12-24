@@ -544,7 +544,9 @@ input { font: inherit; color: inherit; }
 .pri-pop-item .p0-dot { grid-column: 1; }
 .pri-pop-hint { font-family: var(--font-sans); font-size: 11.5px; color: var(--ink-3); justify-self: end; }
 
-.title { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: text; }
+.title { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.title:hover { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--ink-3); }
+.title:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
 .title.done { color: var(--ink-3); text-decoration: line-through; text-decoration-thickness: 1px; }
 .title .hl { background: var(--accent-soft); color: var(--accent-deep); padding: 0 1px; border-radius: 2px; }
 
@@ -1482,6 +1484,30 @@ input { font: inherit; color: inherit; }
 .agent-command { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
 .agent-command code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; font-size: 11px; padding: 6px 8px; border-radius: 6px; background: var(--bg-2); }
 
+/* ---- One item opened ---- */
+.crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-3); margin-bottom: 4px; }
+.crumbs button { color: var(--ink-2); max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.crumbs button:hover { color: var(--accent-deep); text-decoration: underline; }
+.content-head > div:first-child { min-width: 0; }
+.opened-title { overflow-wrap: anywhere; }
+.content-title small { font-size: 13px; font-weight: 400; letter-spacing: 0; color: var(--ink-3); margin-left: 10px; white-space: nowrap; }
+.opened { background: var(--paper); border: 1px solid var(--rule); border-radius: var(--radius-lg); padding: 12px 16px; margin-bottom: 12px; }
+.opened-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 12.5px; }
+.opened-status { display: inline-flex; align-items: center; gap: 5px; }
+.opened-reason { margin-top: 8px; font-size: 13px; color: var(--ink-2); }
+.opened .opened-body { margin-top: 10px; padding: 0; min-height: 0; max-height: none; border: 0; background: none; user-select: text; -webkit-user-select: text; }
+
+/* ---- Notes ---- */
+.note-mark { display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0; font-size: 11px; color: var(--ink-3); }
+.notes { list-style: none; margin: 8px 0 0; padding: 0; }
+.notes li { border-left: 2px solid var(--rule); padding: 2px 0 2px 10px; margin-top: 8px; }
+.note-head { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--ink-3); }
+.note-head button { color: var(--ink-3); padding: 0 4px; }
+.note-head button:hover { color: var(--danger, oklch(0.55 0.18 25)); }
+.notes .note-text { padding: 0; min-height: 0; max-height: none; border: 0; background: none; user-select: text; -webkit-user-select: text; }
+.note-add { display: flex; gap: 8px; align-items: flex-start; margin-top: 12px; }
+textarea.text-input { flex: 1; width: 100%; resize: vertical; min-height: 34px; font: inherit; font-size: 13px; line-height: 1.5; }
+
 </style>
 </head>
 <body>
@@ -1968,13 +1994,28 @@ function moveBefore(items, id, targetId) {
   });
 }
 
+// ---- notes: [{ at, text }], oldest first ----
+
+// The list with one more note. `at` identifies a note in its item, so it is never there twice.
+function withNote(notes, text, now = Date.now()) {
+  const list = notes || [];
+  text = (text || '').replace(/\r\n?/g, '\n').trim();
+  if (!text) return list;
+  const last = Math.max(0, ...list.map(n => Date.parse(n.at)));
+  const at = new Date(Math.max(now, last + 1000)).toISOString().slice(0, 19) + 'Z';
+  return [...list, {
+    at,
+    text
+  }];
+}
+
 // ---- filter, sort, and the rows to show ----
 
 const searchTexts = new WeakMap();
 function searchText(it) {
   let text = searchTexts.get(it);
   if (text === undefined) {
-    text = [it.title, it.body, it.reason, ...(it.tags || [])].filter(Boolean).join(" ").toLowerCase();
+    text = [it.title, it.body, it.reason, ...(it.tags || []), ...(it.notes || []).map(n => n.text)].filter(Boolean).join(" ").toLowerCase();
     searchTexts.set(it, text);
   }
   return text;
@@ -2026,13 +2067,39 @@ function sortByPriority(list) {
   return sorted;
 }
 
-// The visible rows from top to bottom, as one flat list.
+// Parents of an item from the top, without the item. null if there is no such item.
+function parentsOf(items, id) {
+  for (const it of items) {
+    if (it.id === id) return [];
+    const below = it.children?.length ? parentsOf(it.children, id) : null;
+    if (below) return [it, ...below];
+  }
+  return null;
+}
+
+// What to show when one item is opened: `path` has its ID after those of its parents. If the
+// item is gone, the nearest parent that is still there. null means the whole backlog.
+function openedItem(entries, path) {
+  for (let i = (path?.length || 0) - 1; i >= 0; i--) {
+    const parents = parentsOf(entries, path[i]);
+    if (parents) return {
+      item: findItem(entries, path[i]),
+      parents
+    };
+  }
+  return null;
+}
+
+// The visible rows from top to bottom, as one flat list. `level` is that of the entries, from 1.
+// `open` tells whether items are expanded unless expandedMap says something else.
 function flattenRows(entries, {
   matches = null,
   byPriority = false,
   topOnly = false,
   searching = false,
-  expandedMap = {}
+  expandedMap = {},
+  level = 1,
+  open = false
 } = {}) {
   const rows = [];
   (function add(list, depth) {
@@ -2048,10 +2115,11 @@ function flattenRows(entries, {
       const hasChildren = matches ? kids.some(it => matches.has(it)) : kids.length > 0;
       const match = matches ? matches.get(item) : true;
       // A parent that is shown only for its children is always open while searching.
-      const expanded = (expandedMap[item.id] ?? !item.collapsed) || searching && !match && hasChildren;
+      const expanded = (expandedMap[item.id] ?? (open || !item.collapsed)) || searching && !match && hasChildren;
       rows.push({
         item,
         depth,
+        level: level + depth,
         expanded,
         hasChildren,
         dimmed: searching && !match,
@@ -2523,6 +2591,13 @@ const Icon = ({
       r: "0.6",
       fill: "currentColor"
     })),
+    note: /*#__PURE__*/React.createElement("path", {
+      d: "M4 4h12v9H9l-3.5 3v-3H4z",
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth: "1.5",
+      strokeLinejoin: "round"
+    }),
     check: /*#__PURE__*/React.createElement("polyline", {
       points: "4,10 8,14 16,5",
       fill: "none",
@@ -3206,8 +3281,11 @@ Object.assign(window, {
   removeItem,
   moveItem,
   moveBefore,
+  withNote,
   searchText,
   matchItems,
+  parentsOf,
+  openedItem,
   flattenRows,
   Icon,
   StatusIcon,
@@ -3240,6 +3318,9 @@ Object.assign(window, {
 //   <!-- SECTION: ENTRIES -->
 //   - [ ] [P1] Title *(due: ..., reason: ..., tags: tag1 tag2, progress: 50)*
 //     - [x] [P0] Child *(progress: 100)*
+//       > Details
+//       >> **2026-12-31T12:00:00Z**
+//       >> A note, with the time it was added
 //   <!-- SECTION: HISTORY -->
 //   | Timestamp | Item ID | Action | Details |
 //   <!-- SECTION: INTEGRITY -->
@@ -3249,6 +3330,10 @@ Object.assign(window, {
 // an HTML entity. Markdown viewers still show it as a comma.
 const escapeMeta = v => v.replace(/,/g, '&#44;');
 const unescapeMeta = v => v.replace(/&#44;/g, ',');
+
+// The line with the time that starts a note. A backslash marks a line of text that looks like one.
+const NOTE_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/;
+const NOTE_HEAD = /^(\\*)\*\*(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\*\*$/;
 
 // ---- Parser ----
 const Parser = {
@@ -3329,6 +3414,27 @@ const Parser = {
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
 
+      // A line of a note. Without a time line before it, it is a part of the body.
+      const noteMatch = line.match(/^(\s*)>>(?: (.*))?$/);
+      if (noteMatch) {
+        const owner = stack.findLast(s => s.item && s.depth === noteMatch[1].length / 2 - 1)?.item;
+        const text = noteMatch[2] || '',
+          head = text.match(NOTE_HEAD);
+        if (owner && head && !head[1]) {
+          owner.notes.push({
+            at: head[2],
+            text: null
+          });
+          continue;
+        }
+        const note = owner?.notes.at(-1);
+        if (note) {
+          const own = head ? text.slice(1) : text;
+          note.text = note.text === null ? own : note.text + '\n' + own;
+          continue;
+        }
+      }
+
       // Check for body line (starts with whitespace + "> ")
       const bodyMatch = line.match(/^(\s*)>\s?(.*)$/);
       if (bodyMatch) {
@@ -3389,6 +3495,7 @@ const Parser = {
         collapsed: false,
         children: [],
         body: null,
+        notes: [],
         archived: archived || null,
         restorePath: restorePath || null
       };
@@ -3400,6 +3507,9 @@ const Parser = {
         item
       });
     }
+    walkTree(entries, it => {
+      for (const n of it.notes) n.text ??= '';
+    });
     assignIds(entries);
     return {
       entries,
@@ -3447,6 +3557,14 @@ const Parser = {
         const bodyIndent = '  '.repeat(depth + 1);
         for (const bodyLine of it.body.split('\n')) {
           lines.push(`${bodyIndent}> ${bodyLine}`);
+        }
+      }
+      if (Array.isArray(it.notes)) {
+        const noteIndent = '  '.repeat(depth + 1);
+        for (const n of it.notes) {
+          if (!NOTE_TIME.test(n?.at) || typeof n.text !== 'string') continue; // only in a JSON import
+          lines.push(`${noteIndent}>> **${n.at}**`);
+          for (const text of n.text.split('\n')) lines.push(`${noteIndent}>> ${NOTE_HEAD.test(text) ? '\\' : ''}${text}`);
         }
       }
       if (it.children?.length) {
@@ -5384,6 +5502,7 @@ function StatusPopover({
 
 // Detail popover shown after the mouse rests on a row for HOVER_PEEK_DELAY ms.
 const HOVER_PEEK_DELAY = 1000;
+const DOUBLE_CLICK_DELAY = 250;
 function ItemPeek({
   item,
   statusStyle,
@@ -5465,7 +5584,11 @@ function ItemPeek({
     dangerouslySetInnerHTML: {
       __html: bodyHtml
     }
-  }));
+  }), item.notes?.length > 0 && /*#__PURE__*/React.createElement("div", {
+    className: "peek-body"
+  }, /*#__PURE__*/React.createElement(NoteList, {
+    notes: item.notes.slice(-1)
+  })));
 }
 
 // Single tree row. `actions` never changes, so a row renders again only if its own data does.
@@ -5476,6 +5599,7 @@ const ItemRow = React.memo(function ItemRow({
   hasChildren,
   statusStyle,
   actions,
+  level,
   canMoveUp,
   canMoveDown,
   dimmed,
@@ -5506,7 +5630,17 @@ const ItemRow = React.memo(function ItemRow({
       y
     }), HOVER_PEEK_DELAY);
   };
-  useEffect(() => () => clearTimeout(peekTimer.current), []);
+  // A click opens the item. It waits a moment, because a double click edits it.
+  const clickTimer = useRef(null);
+  const openSoon = e => {
+    clearTimeout(clickTimer.current);
+    if (e.detail === 0) actions.open(item.id); // not from a mouse
+    if (e.detail === 1) clickTimer.current = setTimeout(() => actions.open(item.id), DOUBLE_CLICK_DELAY);
+  };
+  useEffect(() => () => {
+    clearTimeout(peekTimer.current);
+    clearTimeout(clickTimer.current);
+  }, []);
   useEffect(() => {
     if (statusOpen || priOpen) clearPeek();
   }, [statusOpen, priOpen]);
@@ -5585,8 +5719,23 @@ const ItemRow = React.memo(function ItemRow({
     onClose: () => setPriOpen(false)
   })), /*#__PURE__*/React.createElement("span", {
     className: `title ${isDone ? "done" : ""}`,
-    onDoubleClick: () => actions.edit(item.id)
-  }, renderTitle()), shouldShowProgress(item) && /*#__PURE__*/React.createElement(ProgressGauge, {
+    role: "button",
+    tabIndex: 0,
+    onClick: openSoon,
+    onDoubleClick: () => actions.edit(item.id),
+    onKeyDown: e => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        actions.open(item.id);
+      }
+    }
+  }, renderTitle()), item.notes?.length > 0 && /*#__PURE__*/React.createElement("span", {
+    className: "note-mark",
+    title: `${item.notes.length} note${item.notes.length > 1 ? "s" : ""}`
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "note",
+    size: 12
+  }), item.notes.length), shouldShowProgress(item) && /*#__PURE__*/React.createElement(ProgressGauge, {
     value: progressFor(item)
   }), item.due && /*#__PURE__*/React.createElement("span", {
     className: `due ${overdue ? "overdue" : ""}`
@@ -5638,7 +5787,7 @@ const ItemRow = React.memo(function ItemRow({
     strokeLinejoin: "round"
   }))), /*#__PURE__*/React.createElement("span", {
     className: "action-sep"
-  }), depth < 3 && /*#__PURE__*/React.createElement("button", {
+  }), level < 4 && /*#__PURE__*/React.createElement("button", {
     className: "icon-btn",
     onClick: () => actions.addChild(item.id),
     "data-tip": "Add sub-item",
@@ -5674,6 +5823,7 @@ const OVERSCAN = 12;
 function BacklogTree({
   rows,
   setExpanded,
+  onOpen,
   onMutate,
   query,
   statusStyle,
@@ -5688,6 +5838,7 @@ function BacklogTree({
   const latest = useRef();
   latest.current = {
     setExpanded,
+    onOpen,
     onMutate,
     draggedId,
     rowHeight
@@ -5700,6 +5851,7 @@ function BacklogTree({
     };
     return {
       toggle: (id, open) => latest.current.setExpanded(id, open),
+      open: id => latest.current.onOpen(id),
       setStatus: mutate('setStatus'),
       setPriority: mutate('setPriority'),
       move: mutate('moveWithinPriority'),
@@ -5843,7 +5995,142 @@ function BacklogTree({
     }
   }, out);
 }
-window.BacklogTree = BacklogTree;
+
+// Notes, newest first. With onRemove, each has a button for that.
+function NoteList({
+  notes,
+  onRemove
+}) {
+  return /*#__PURE__*/React.createElement("ul", {
+    className: "notes"
+  }, [...notes].reverse().map(n => /*#__PURE__*/React.createElement("li", {
+    key: n.at
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "note-head"
+  }, /*#__PURE__*/React.createElement("time", {
+    dateTime: n.at
+  }, new Date(n.at).toLocaleString([], {
+    dateStyle: "medium",
+    timeStyle: "short"
+  })), onRemove && /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    onClick: () => onRemove(n.at),
+    "aria-label": "Remove note",
+    title: "Remove note"
+  }, "\xD7")), /*#__PURE__*/React.createElement("div", {
+    className: "rte-editor note-text",
+    dangerouslySetInnerHTML: {
+      __html: MarkdownUtils.toHtml(n.text)
+    }
+  }))));
+}
+
+// What an opened item says itself, above the list of what is in it.
+function OpenedItem({
+  item,
+  statusStyle,
+  onEdit,
+  onAddNote
+}) {
+  const [note, setNote] = useState("");
+  const addNote = () => {
+    if (note.trim()) {
+      onAddNote(item.id, note);
+      setNote("");
+    }
+  };
+  const status = STATUS_BY_KEY[item.status];
+  const total = countAll(item.children || []);
+  const done = total && countByStatus(item.children).done;
+  return /*#__PURE__*/React.createElement("article", {
+    className: "opened"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "opened-meta"
+  }, /*#__PURE__*/React.createElement("span", {
+    className: "opened-status"
+  }, /*#__PURE__*/React.createElement(StatusIcon, {
+    status: item.status,
+    style: statusStyle,
+    size: 14
+  }), " ", status.label), /*#__PURE__*/React.createElement("span", {
+    className: `pri pri-${item.priority}`
+  }, item.priority === "P0" && /*#__PURE__*/React.createElement("span", {
+    className: "p0-dot"
+  }), item.priority), shouldShowProgress(item) && /*#__PURE__*/React.createElement(ProgressGauge, {
+    value: progressFor(item)
+  }), item.due && /*#__PURE__*/React.createElement("span", {
+    className: `due ${isOverdue(item) ? "overdue" : ""}`
+  }, item.due, " \xB7 ", dueRelative(item)), total > 0 && /*#__PURE__*/React.createElement("span", {
+    className: "muted"
+  }, done, " of ", total, " done"), item.tags?.length > 0 && /*#__PURE__*/React.createElement("span", {
+    className: "tags"
+  }, item.tags.map(t => /*#__PURE__*/React.createElement("span", {
+    key: t,
+    className: "tag"
+  }, "#", t)))), item.reason && /*#__PURE__*/React.createElement("div", {
+    className: "opened-reason"
+  }, "\u21B3 ", item.reason), item.body ? /*#__PURE__*/React.createElement("div", {
+    className: "rte-editor opened-body",
+    onDoubleClick: () => onEdit(item.id),
+    dangerouslySetInnerHTML: {
+      __html: MarkdownUtils.toHtml(item.body)
+    }
+  }) : /*#__PURE__*/React.createElement("div", {
+    className: "muted opened-body"
+  }, "No details."), /*#__PURE__*/React.createElement("div", {
+    className: "note-add"
+  }, /*#__PURE__*/React.createElement("textarea", {
+    className: "text-input",
+    rows: 1,
+    value: note,
+    "aria-label": "New note",
+    placeholder: "Add a note: what was tried, found, agreed\u2026",
+    onChange: e => setNote(e.target.value),
+    onKeyDown: e => {
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        addNote();
+      }
+    }
+  }), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn-secondary",
+    disabled: !note.trim(),
+    onClick: addNote
+  }, "Add note")), item.notes?.length > 0 && /*#__PURE__*/React.createElement(NoteList, {
+    notes: item.notes
+  }));
+}
+
+// The way to the opened item. Every step can be clicked.
+function Breadcrumbs({
+  opened: {
+    parents
+  },
+  onOpen
+}) {
+  return /*#__PURE__*/React.createElement("nav", {
+    className: "crumbs",
+    "aria-label": "Path"
+  }, /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    "aria-label": "Backlog path",
+    onClick: () => onOpen(null)
+  }, "Backlog"), parents.map(p => /*#__PURE__*/React.createElement(React.Fragment, {
+    key: p.id
+  }, /*#__PURE__*/React.createElement("span", {
+    "aria-hidden": "true"
+  }, "\u203A"), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    onClick: () => onOpen(p.id)
+  }, p.title))));
+}
+Object.assign(window, {
+  BacklogTree,
+  OpenedItem,
+  Breadcrumbs,
+  NoteList
+});
 </script>
   <script>
 // Stylish dialog primitives + concrete dialogs (Edit/Add Item, Confirm).
@@ -6408,6 +6695,8 @@ function ItemDialog({
   const [due, setDue] = useStateD(initial?.due || "");
   const [tags, setTags] = useStateD(initial?.tags || []);
   const [tagInput, setTagInput] = useStateD("");
+  const [notes, setNotes] = useStateD(initial?.notes || []);
+  const [note, setNote] = useStateD(""); // not added yet
   const [reason, setReason] = useStateD(initial?.reason || "");
   const [progress, setProgress] = useStateD(snapProgress(initial?.progress ?? 0));
   const titleRef = useRefD(null);
@@ -6426,6 +6715,7 @@ function ItemDialog({
       status: setStatus,
       due: v => setDue(v || ""),
       tags: setTags,
+      notes: setNotes,
       reason: v => setReason(v || ""),
       progress: setProgress
     };
@@ -6465,6 +6755,7 @@ function ItemDialog({
       status,
       due: due || null,
       tags,
+      notes: withNote(notes, note),
       reason: status === "blocked" ? reason.trim() || null : null,
       progress: outProgress
     });
@@ -6476,7 +6767,10 @@ function ItemDialog({
     width: 520,
     labelledBy: "dlg-item-title"
   }, /*#__PURE__*/React.createElement("form", {
-    onSubmit: submit
+    onSubmit: submit,
+    onKeyDown: e => {
+      if (mode !== "view" && e.key === "Enter" && (e.metaKey || e.ctrlKey)) submit(e);
+    }
   }, /*#__PURE__*/React.createElement(DialogHeader, {
     id: "dlg-item-title",
     eyebrow: play ? "An agent is working" : mode === "view" ? "Archived item" : mode === "edit" ? "Edit item" : mode === "add-child" ? "Add sub-item" : "New item",
@@ -6608,6 +6902,22 @@ function ItemDialog({
     addTag: addTag,
     removeTag: removeTag,
     allTags: recentTags
+  })), (mode !== "view" || notes.length > 0) && /*#__PURE__*/React.createElement("div", {
+    className: "field"
+  }, /*#__PURE__*/React.createElement("label", {
+    className: "field-label"
+  }, "Notes ", /*#__PURE__*/React.createElement("span", {
+    className: "field-hint"
+  }, mode === "view" ? "read-only" : "what was tried, found, agreed; the time is added")), mode !== "view" && /*#__PURE__*/React.createElement("textarea", {
+    className: "text-input",
+    rows: 2,
+    value: note,
+    "aria-label": "New note",
+    placeholder: "Add a note\u2026",
+    onChange: e => setNote(e.target.value)
+  }), notes.length > 0 && /*#__PURE__*/React.createElement(NoteList, {
+    notes: notes,
+    onRemove: mode === "view" ? undefined : at => setNotes(notes.filter(n => n.at !== at))
   }))), /*#__PURE__*/React.createElement("div", {
     className: "dlg-foot"
   }, mode === "view" ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("span", {
@@ -6885,12 +7195,17 @@ function readFields(args) {
     }
     out.due = out.due || null;
   }
+  if (args.note !== undefined) out.notes = withNote([], readNote(args.note));
   if ('tags' in out) out.tags = readTags(out.tags);
   if ('progress' in out) {
     if (!(out.progress >= 0 && out.progress <= 100)) throw invalid('progress must be 0 to 100');
     out.progress = snapProgress(out.progress);
   }
   return out;
+}
+function readNote(text) {
+  if (typeof text !== 'string' || !text.trim()) throw invalid('a note must be text');
+  return text;
 }
 function readTags(tags) {
   if (!Array.isArray(tags)) throw invalid('tags must be a list');
@@ -6916,8 +7231,8 @@ function changedItem(old, patch) {
 function newItem(args, siblings, parentId, level) {
   if (typeof args !== 'object' || args === null) throw invalid('each child must be an object with a title');
   if (level > MAX_LEVELS) throw invalid(`items can be ${MAX_LEVELS} levels deep`);
-  const unknown = Object.keys(args).find(k => ![...ITEM_FIELDS, 'children', 'parent'].includes(k));
-  if (unknown) throw invalid(`unknown field ${unknown}; known: ${ITEM_FIELDS.join(', ')}, children`);
+  const unknown = Object.keys(args).find(k => ![...ITEM_FIELDS, 'note', 'children', 'parent'].includes(k));
+  if (unknown) throw invalid(`unknown field ${unknown}; known: ${ITEM_FIELDS.join(', ')}, note, children`);
   if (args.title === undefined) throw invalid('every item needs a title');
   const node = changedItem({
     status: 'open',
@@ -6938,16 +7253,6 @@ function newItem(args, siblings, parentId, level) {
 }
 function depthOf(item) {
   return 1 + Math.max(0, ...(item.children || []).map(depthOf));
-}
-
-// Parents of an item from the top, without the item. null if there is no such item.
-function parentsOf(items, id) {
-  for (const it of items) {
-    if (it.id === id) return [];
-    const below = it.children?.length ? parentsOf(it.children, id) : null;
-    if (below) return [it, ...below];
-  }
-  return null;
 }
 
 // Move an item with everything below it. Its ID depends on the parent, so it can change.
@@ -7025,6 +7330,7 @@ function brief(it, path = []) {
   if (it.reason) out.reason = it.reason;
   if (it.progress > 0 && it.status !== 'done') out.progress = it.progress;
   if (it.body) out.has_body = true;
+  if (it.notes?.length) out.note_count = it.notes.length;
   if (it.children?.length) out.children = it.children.length;
   return out;
 }
@@ -7046,6 +7352,14 @@ const NO_FILTERS = {
   scope: 'all',
   text: ''
 };
+
+// What follows after this part of a list, so that agents need not work it out. Nothing at the end.
+const more = (total, offset, shown) => offset + shown < total ? {
+  more: {
+    left: total - offset - shown,
+    next_offset: offset + shown
+  }
+} : {};
 function findItems(entries, args, byPriority) {
   const root = args.parent ? findItem(entries, args.parent) : null;
   if (args.parent && !root) throw notFound(args.parent);
@@ -7068,7 +7382,8 @@ function findItems(entries, args, byPriority) {
   })(list, start);
   return {
     total,
-    items
+    items,
+    ...more(total, offset, items.length)
   };
 }
 
@@ -7187,11 +7502,13 @@ function agentMethods(app) {
       const it = need(id);
       const {
         has_body,
+        note_count,
         ...rest
       } = brief(it, pathOf(id));
       return {
         ...rest,
         body: it.body || '',
+        notes: it.notes || [],
         children: subItems(it.children),
         history: app().data().history.filter(h => h.itemId === id).slice(0, 20).map(({
           timestamp,
@@ -7245,6 +7562,8 @@ function agentMethods(app) {
       ids,
       add_tags,
       remove_tags,
+      add_note,
+      remove_notes,
       ...args
     }) => {
       mayChange(ids);
@@ -7253,12 +7572,25 @@ function agentMethods(app) {
       const patch = readFields(args);
       const add = readTags(add_tags || []),
         remove = readTags(remove_tags || []);
-      if (!Object.keys(patch).length && !add.length && !remove.length) throw invalid('give at least one field to change');
-      const patchFor = it => !add.length && !remove.length ? patch : {
+      if (add_note !== undefined) readNote(add_note);
+      const editsNotes = add_note !== undefined || remove_notes?.length > 0,
+        now = Date.now();
+      if (!Object.keys(patch).length && !add.length && !remove.length && !editsNotes) throw invalid('give at least one field to change');
+      const notesFor = it => withNote((it.notes || []).filter(n => !remove_notes?.includes(n.at)), add_note, now);
+      const patchFor = it => ({
+        ...tagsFor(it),
+        ...(editsNotes && {
+          notes: notesFor(it)
+        })
+      });
+      const tagsFor = it => !add.length && !remove.length ? patch : {
         ...patch,
         tags: [...new Set([...(patch.tags || it.tags || []), ...add])].filter(t => !remove.includes(t))
       };
-      ids.forEach(need);
+      for (const id of ids) {
+        const missing = remove_notes?.find(at => !need(id).notes?.some(n => n.at === at));
+        if (missing) throw agentError('not_found', `item ${id} has no note from ${missing}; items.get has the times`);
+      }
       if (visible()) {
         await show(ids);
         if (ids.length === 1) {
@@ -7284,6 +7616,11 @@ function agentMethods(app) {
           itemId: id,
           action: 'priority_changed',
           details: `${old.priority} → ${item.priority}`
+        });
+        if (add_note !== undefined) log.push({
+          itemId: id,
+          action: 'note_added',
+          details: 'by an agent'
         });
         next = editItem(next, id, () => item);
       }
@@ -7345,14 +7682,15 @@ function agentMethods(app) {
     },
     'archive.find': async ({
       query,
-      limit = 50
+      limit = 50,
+      offset = 0
     }) => {
       const archive = await app().loadArchive();
       const items = [];
       let total = 0;
       walkTree(archive, (it, depth) => {
         if (query && !searchText(it).includes(query.trim().toLowerCase())) return;
-        if (++total <= limit) items.push({
+        if (++total > offset && items.length < limit) items.push({
           ...brief(it),
           archived: it.archived,
           ...(depth && {
@@ -7362,7 +7700,8 @@ function agentMethods(app) {
       });
       return {
         total,
-        items
+        items,
+        ...more(total, offset, items.length)
       };
     },
     'archive.get': async ({
@@ -7372,12 +7711,14 @@ function agentMethods(app) {
       if (!it) throw agentError('not_found', `no item ${id} in the archive; look it up with archive.find`);
       const {
         has_body,
+        note_count,
         ...rest
       } = brief(it);
       return {
         ...rest,
         archived: it.archived,
         body: it.body || '',
+        notes: it.notes || [],
         children: subItems(it.children)
       };
     },
@@ -7425,7 +7766,8 @@ function agentMethods(app) {
         filters,
         tweaks,
         open,
-        rows
+        rows,
+        opened
       } = app();
       const list = document.querySelector('.content-scroll')?.getBoundingClientRect();
       const onScreen = !list ? [] : [...document.querySelectorAll('.content-scroll .row[data-id]')].filter(row => {
@@ -7444,6 +7786,11 @@ function agentMethods(app) {
           due: filters.dueRange,
           scope: filters.scope
         },
+        opened: opened ? {
+          id: opened.item.id,
+          title: opened.item.title,
+          path: opened.parents.map(p => p.title)
+        } : null,
         dialog: open.dialog ? {
           kind: open.dialog.mode,
           id: open.dialog.itemId
@@ -7455,7 +7802,7 @@ function agentMethods(app) {
           id: r.item.id,
           title: r.item.title,
           status: r.item.status,
-          level: r.depth + 1,
+          level: r.level,
           ...(r.hasChildren && {
             expanded: r.expanded
           })
@@ -7467,6 +7814,7 @@ function agentMethods(app) {
       if ((Object.keys(filters).length || args.clear_filters) && app().typing()) {
         throw agentError('busy', 'the user is typing a search');
       }
+      if (args.open) need(args.open);
       const all = list => list?.includes('all');
       const change = {};
       if (all(args.expand) || all(args.collapse)) {
@@ -7481,8 +7829,9 @@ function agentMethods(app) {
         }
       }
       app().set({
-        page: args.page,
+        page: args.page ?? (args.open !== undefined ? 'backlog' : undefined),
         expanded: change,
+        open: args.open,
         settings: Object.fromEntries(Object.entries(SETTINGS).filter(([name]) => args[name] !== undefined).map(([name, key]) => [key, args[name]])),
         filters: args.clear_filters ? {
           ...NO_FILTERS,
@@ -7509,31 +7858,37 @@ function agentMethods(app) {
     },
     'history.list': ({
       id,
-      limit = 50
+      limit = 50,
+      offset = 0
     }) => {
       const rows = app().data().history.filter(h => !id || h.itemId === id);
+      const page = rows.slice(offset, offset + limit).map(({
+        timestamp,
+        itemId,
+        action,
+        details
+      }) => ({
+        timestamp,
+        id: itemId,
+        action,
+        details
+      }));
       return {
         total: rows.length,
-        rows: rows.slice(0, limit).map(({
-          timestamp,
-          itemId,
-          action,
-          details
-        }) => ({
-          timestamp,
-          id: itemId,
-          action,
-          details
-        }))
+        rows: page,
+        ...more(rows.length, offset, page.length)
       };
     },
     'backups.list': async ({
-      limit = 20
+      limit = 20,
+      offset = 0
     }) => {
       const list = await app().listBackups();
+      const page = list.slice(offset, offset + limit);
       return {
         total: list.length,
-        backups: list.slice(0, limit)
+        backups: page,
+        ...more(list.length, offset, page.length)
       };
     },
     'backups.restore': async ({
@@ -7807,6 +8162,7 @@ Object.assign(window, {
   agentMethods,
   AgentCard,
   NO_FILTERS,
+  MAX_LEVELS,
   changedItem,
   newItem,
   placeItem,
@@ -8950,6 +9306,7 @@ function buildEmptyData() {
     backups: []
   };
 }
+const NO_ITEMS = [];
 function App() {
   const [data, renderData] = useStateMain(buildEmptyData);
   const [storageMode, setStorageMode] = useStateMain('local'); // 'api' | 'direct' | 'local'
@@ -8963,6 +9320,9 @@ function App() {
     scope: 'all',
     text: ''
   });
+  // One item opened to see only what is in it: { path, filters, expanded }. `path` has the IDs from
+  // the top, `filters` are those to return to, `expanded` is like expandedMap, but all is open first.
+  const [openedState, setOpenedState] = useStateMain(null);
   const [expandedMap, setExpandedMap] = useStateMain(() => loadLocalState()?.expandedMap ?? {});
   const [saveState, setSaveState] = useStateMain({
     status: 'idle',
@@ -9411,6 +9771,14 @@ function App() {
       action: 'item_reordered',
       details: `dropped before ${targetId}`
     }], 'Reordered'),
+    addNote: (id, text) => edit(items => editItem(items, id, it => ({
+      ...it,
+      notes: withNote(it.notes, text)
+    })), [{
+      itemId: id,
+      action: 'note_added',
+      details: 'on the page of the item'
+    }], 'Note added'),
     addChild: parentId => setItemDialog({
       mode: 'add-child',
       parentId,
@@ -9472,6 +9840,11 @@ function App() {
         action: 'priority_changed',
         details: `${it.priority} → ${vals.priority}`
       });
+      if (it && vals.notes.some(n => !it.notes?.some(o => o.at === n.at))) log.push({
+        itemId: id,
+        action: 'note_added',
+        details: 'in the dialog'
+      });
       edit(items => editItem(items, id, old => ({
         ...old,
         ...vals
@@ -9496,45 +9869,117 @@ function App() {
         action: 'item_created',
         details: vals.title
       }], 'Added');
-      if (parent) setExpandedMap(m => ({
-        ...m,
+      if (parent) changeExpanded({
         [parentId]: true
-      }));
+      });
     }
     setItemDialog(null);
   };
-  const setExpanded = (id, val) => setExpandedMap(m => ({
+
+  // Mark items for a moment, and scroll to the first.
+  const mark = ids => {
+    const at = Date.now();
+    setShown({
+      ids,
+      at
+    });
+    setTimeout(() => setShown(s => s?.at === at ? null : s), 2500);
+  };
+
+  // ---- One item opened ----
+  const opened = useMemoMain(() => openedItem(data.entries, openedState?.path), [data.entries, openedState?.path]);
+  const entries = opened ? opened.item.children || NO_ITEMS : data.entries; // what the page is about
+  // Edits made here go to the map that is in use.
+  const changeExpanded = change => opened ? setOpenedState(o => o && {
+    ...o,
+    expanded: {
+      ...o.expanded,
+      ...change
+    }
+  }) : setExpandedMap(m => ({
     ...m,
-    [id]: val
+    ...change
   }));
-  const tagsList = useMemoMain(() => allTags(data.entries), [data.entries]);
-  const counts = useMemoMain(() => countByStatus(data.entries), [data.entries]);
+  const setExpanded = (id, val) => changeExpanded({
+    [id]: val
+  });
+
+  // Show one item with everything in it, or the whole backlog with null. Filters would hide a
+  // part of it, so they start empty, and come back on the way out.
+  const openItem = id => {
+    const all = latestData.current.entries;
+    const parents = id ? parentsOf(all, id) : null;
+    const from = openedState?.path || [];
+    setView('backlog');
+    if (!parents) {
+      if (openedState) setFilters(openedState.filters);
+      setOpenedState(null);
+      setExpandedMap(m => ({
+        ...m,
+        ...Object.fromEntries(from.slice(0, -1).map(p => [p, true]))
+      }));
+    } else {
+      setOpenedState(o => ({
+        path: [...parents.map(p => p.id), id],
+        filters: o ? o.filters : filters,
+        expanded: o ? o.expanded : {}
+      }));
+      setFilters(NO_FILTERS);
+    }
+    document.querySelector('.content-scroll')?.scrollTo(0, 0);
+    // On the way up, go on at the item that was open.
+    if (from.length && (!id || from.slice(0, -1).includes(id))) mark([from.at(-1)]);
+  };
+  const openParent = () => openItem(opened?.parents.at(-1)?.id ?? null);
+  // The item was deleted, archived or renamed on disk: go on with what is still there.
+  useEffectMain(() => {
+    if (!openedState || isLoading) return;
+    const id = opened?.item.id;
+    if (id !== openedState.path.at(-1)) openItem(id ?? null);
+  }, [opened, isLoading]);
+  // New items belong into what is on screen, as long as there is a level left for them.
+  const canAdd = !opened || opened.parents.length + 1 < MAX_LEVELS;
+  const addHere = () => {
+    if (canAdd) opened ? onMutate.addChild(opened.item.id) : onMutate.addRoot();
+  };
+  const tagsList = useMemoMain(() => allTags(entries), [entries]);
+  const counts = useMemoMain(() => countByStatus(entries), [entries]);
 
   // Typing stays quick in a large backlog: the list may follow a moment later.
   const shownFilters = React.useDeferredValue(filters);
   const query = shownFilters.text?.trim() || '';
   const topOnly = shownFilters.scope === 'top';
-  const matches = useMemoMain(() => matchItems(data.entries, shownFilters), [data.entries, shownFilters]);
-  const rows = useMemoMain(() => flattenRows(data.entries, {
+  const matches = useMemoMain(() => matchItems(entries, shownFilters), [entries, shownFilters]);
+  const openMap = opened ? openedState.expanded : expandedMap;
+  const level = opened ? opened.parents.length + 2 : 1;
+  const rows = useMemoMain(() => flattenRows(entries, {
     matches,
     topOnly,
-    expandedMap,
+    expandedMap: openMap,
     searching: !!query,
-    byPriority: tweaks.sort_mode === 'priority'
-  }), [data.entries, matches, topOnly, expandedMap, query, tweaks.sort_mode]);
-  const totalCount = useMemoMain(() => countAll(data.entries), [data.entries]);
+    byPriority: tweaks.sort_mode === 'priority',
+    level,
+    open: !!opened
+  }), [entries, matches, topOnly, openMap, query, tweaks.sort_mode, level]);
+  const allCount = useMemoMain(() => countAll(data.entries), [data.entries]);
+  const totalCount = useMemoMain(() => countAll(entries), [entries]);
   const filteredCount = topOnly ? rows.length : matches ? matches.size : totalCount;
   const archiveMatchCount = useMemoMain(() => {
-    if (!query) return 0;
+    if (!query || opened) return 0;
     const q = query.toLowerCase();
     let count = 0;
     walkTree(archiveData.entries, item => {
       if (searchText(item).includes(q)) count++;
     });
     return count;
-  }, [query, archiveData.entries]);
+  }, [query, !opened, archiveData.entries]);
 
   // ---- Keyboard shortcuts ----
+  const shortcutsRef = useRefMain();
+  shortcutsRef.current = {
+    addHere,
+    openParent: opened && view === 'backlog' ? openParent : null
+  };
   useEffectMain(() => {
     const onKey = e => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -9548,8 +9993,9 @@ function App() {
       if (e.key === 'a') setView('admin');
       if (e.key === 'n') {
         e.preventDefault();
-        onMutate.addRoot();
+        shortcutsRef.current.addHere();
       } // or the new field gets the n
+      if (e.key === 'Escape') shortcutsRef.current.openParent?.();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -9757,20 +10203,24 @@ function App() {
     const entries = latestData.current.entries;
     const open = {};
     for (const id of ids) for (const parent of parentsOf(entries, id) || []) open[parent.id] = true;
-    const at = Date.now();
+    // An opened item stays open if it contains the first one.
+    const inside = openedState && (parentsOf(entries, ids[0]) || []).some(p => p.id === openedState.path.at(-1));
     ReactDOM.flushSync(() => {
       setView('backlog');
-      if (always) setFilters(f => isListed(entries, f, ids[0]) ? f : NO_FILTERS);
-      setExpandedMap(m => ({
+      if (openedState && !inside) openItem(null);
+      if (always) setFilters(f => isListed(inside ? findItem(entries, openedState.path.at(-1)).children : entries, f, ids[0]) ? f : NO_FILTERS);
+      if (inside) setOpenedState(o => ({
+        ...o,
+        expanded: {
+          ...o.expanded,
+          ...open
+        }
+      }));else setExpandedMap(m => ({
         ...m,
         ...open
       }));
-      setShown({
-        ids,
-        at
-      });
+      mark(ids);
     });
-    setTimeout(() => setShown(s => s?.at === at ? null : s), 2500);
   };
   const isListed = (entries, filters, id) => {
     if (filters.scope === 'top') return entries.some(it => it.id === id);
@@ -9809,6 +10259,7 @@ function App() {
     view,
     filters,
     rows,
+    opened,
     tweaks,
     saveState,
     build,
@@ -9838,16 +10289,28 @@ function App() {
     show: showItems,
     playDialog,
     playQuestion,
-    renameExpanded: ids => setExpandedMap(m => {
-      const next = {
-        ...m
+    renameExpanded: ids => {
+      const rename = m => {
+        const next = {
+          ...m
+        };
+        for (const [old, id] of Object.entries(ids)) if (old !== id && old in m) {
+          next[id] = m[old];
+          delete next[old];
+        }
+        return next;
       };
-      for (const [old, id] of Object.entries(ids)) if (old !== id && old in m) {
-        next[id] = m[old];
-        delete next[old];
-      }
-      return next;
-    }),
+      setExpandedMap(rename);
+      setOpenedState(o => {
+        const id = o && (ids[o.path.at(-1)] ?? o.path.at(-1));
+        const parents = o && parentsOf(latestData.current.entries, id);
+        return parents ? {
+          ...o,
+          path: [...parents.map(p => p.id), id],
+          expanded: rename(o.expanded)
+        } : o;
+      });
+    },
     loadArchive: readArchive,
     archive: archiveItems,
     restore: restoreItems,
@@ -9857,15 +10320,24 @@ function App() {
       page,
       settings,
       filters,
-      expanded
+      expanded,
+      open
     }) => ReactDOM.flushSync(() => {
+      if (open !== undefined) openItem(open || null);
       if (page) setView(page);
       if (Object.keys(settings).length) setTweak(settings);
       if (filters) setFilters(f => ({
         ...f,
         ...filters
       }));
-      if (Object.keys(expanded).length) setExpandedMap(m => ({
+      if (!Object.keys(expanded).length) return;
+      if (open || open === undefined && openedState) setOpenedState(o => o && {
+        ...o,
+        expanded: {
+          ...o.expanded,
+          ...expanded
+        }
+      });else setExpandedMap(m => ({
         ...m,
         ...expanded
       }));
@@ -9873,7 +10345,7 @@ function App() {
   };
   useEffectMain(() => {
     if (agentAccess?.url) Storage.backend.agentEvent('backlog.changed', {
-      items: totalCount
+      items: allCount
     }).catch(e => console.error(e));
   }, [data.entries]);
   const saveLabel = saveState.status === 'saving' ? 'Saving…' : saveState.status === 'error' ? 'Save failed' : `Saved · ${fmtTimestamp(saveState.lastSaved)}`;
@@ -9997,11 +10469,16 @@ function App() {
     className: "content-sticky"
   }, /*#__PURE__*/React.createElement("div", {
     className: "content-head"
-  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("div", null, opened ? /*#__PURE__*/React.createElement(Breadcrumbs, {
+    opened: opened,
+    onOpen: openItem
+  }) : /*#__PURE__*/React.createElement("div", {
     className: "eyebrow"
   }, "Backlog"), /*#__PURE__*/React.createElement("h1", {
     className: "content-title"
-  }, hasFilters ? /*#__PURE__*/React.createElement(React.Fragment, null, filteredCount, " of ", totalCount, " items", archiveMatchCount > 0 && /*#__PURE__*/React.createElement(React.Fragment, null, " \xB7 ", archiveMatchCount, " in archive")) : /*#__PURE__*/React.createElement(React.Fragment, null, totalCount, " items"))), /*#__PURE__*/React.createElement("div", {
+  }, opened && /*#__PURE__*/React.createElement("span", {
+    className: "opened-title"
+  }, opened.item.title), opened ? /*#__PURE__*/React.createElement("small", null, hasFilters ? `${filteredCount} of ` : '', totalCount, " items inside") : hasFilters ? /*#__PURE__*/React.createElement(React.Fragment, null, filteredCount, " of ", totalCount, " items", archiveMatchCount > 0 && /*#__PURE__*/React.createElement(React.Fragment, null, " \xB7 ", archiveMatchCount, " in archive")) : /*#__PURE__*/React.createElement(React.Fragment, null, totalCount, " items"))), /*#__PURE__*/React.createElement("div", {
     className: "content-head-actions"
   }, /*#__PURE__*/React.createElement("div", {
     className: "seg seg-mini",
@@ -10012,13 +10489,20 @@ function App() {
   }, "By priority"), /*#__PURE__*/React.createElement("button", {
     className: `seg-btn ${tweaks.sort_mode === 'manual' ? 'active' : ''}`,
     onClick: () => setTweak('sort_mode', 'manual')
-  }, "Manual")), /*#__PURE__*/React.createElement("button", {
+  }, "Manual")), opened && /*#__PURE__*/React.createElement("button", {
+    "aria-label": "Edit details of the opened item",
+    className: "btn-secondary",
+    onClick: () => onMutate.editItem(opened.item.id)
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "edit",
+    size: 12
+  }), " Edit"), canAdd && /*#__PURE__*/React.createElement("button", {
     className: "btn-primary",
-    onClick: onMutate.addRoot
+    onClick: addHere
   }, /*#__PURE__*/React.createElement(Icon, {
     name: "plus",
     size: 12
-  }), " New item"))), /*#__PURE__*/React.createElement(ViewChips, {
+  }), " ", opened ? 'New sub-item' : 'New item'))), /*#__PURE__*/React.createElement(ViewChips, {
     filters: filters,
     setFilters: setFilters
   }), /*#__PURE__*/React.createElement("div", {
@@ -10035,20 +10519,27 @@ function App() {
     className: "legend-sep"
   }, "\xB7"), /*#__PURE__*/React.createElement("span", {
     className: "legend-hint"
-  }, tweaks.sort_mode === 'manual' ? /*#__PURE__*/React.createElement(React.Fragment, null, "Drag rows to reorder \xB7 ") : /*#__PURE__*/React.createElement(React.Fragment, null, "Auto-sorted by priority \xB7 drag/arrows reorder within priority \xB7 "), /*#__PURE__*/React.createElement("kbd", null, "/"), " search \xB7 ", /*#__PURE__*/React.createElement("kbd", null, "n"), " new"))), /*#__PURE__*/React.createElement("div", {
+  }, tweaks.sort_mode === 'manual' ? /*#__PURE__*/React.createElement(React.Fragment, null, "Drag rows to reorder \xB7 ") : /*#__PURE__*/React.createElement(React.Fragment, null, "Auto-sorted by priority \xB7 drag/arrows reorder within priority \xB7 "), "click a title to open it \xB7 ", /*#__PURE__*/React.createElement("kbd", null, "/"), " search \xB7 ", /*#__PURE__*/React.createElement("kbd", null, "n"), " new", opened && /*#__PURE__*/React.createElement(React.Fragment, null, " \xB7 ", /*#__PURE__*/React.createElement("kbd", null, "Esc"), " back")))), /*#__PURE__*/React.createElement("div", {
     className: "content-scroll"
-  }, rows.length === 0 ? /*#__PURE__*/React.createElement("div", {
+  }, opened && /*#__PURE__*/React.createElement(OpenedItem, {
+    item: opened.item,
+    statusStyle: tweaks.status_style,
+    onEdit: onMutate.editItem,
+    onAddNote: onMutate.addNote,
+    key: opened.item.id
+  }), rows.length === 0 && opened && !hasFilters ? null : rows.length === 0 ? /*#__PURE__*/React.createElement("div", {
     className: "empty-state"
   }, /*#__PURE__*/React.createElement("div", {
     className: "empty-glyph"
   }, "\u2205"), /*#__PURE__*/React.createElement("div", null, hasFilters ? 'No items match these filters.' : 'No items yet. Press n or click "+ New item" to start.')) : /*#__PURE__*/React.createElement(BacklogTree, {
     rows: rows,
     setExpanded: setExpanded,
+    onOpen: openItem,
     onMutate: onMutate,
     query: query,
     statusStyle: tweaks.status_style,
     shown: shown
-  }), query && /*#__PURE__*/React.createElement(ArchiveSearchResults, {
+  }), query && !opened && /*#__PURE__*/React.createElement(ArchiveSearchResults, {
     query: query,
     archiveEntries: archiveData.entries,
     onRestore: handleRestoreItems,

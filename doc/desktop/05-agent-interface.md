@@ -67,8 +67,8 @@ sequenceDiagram
 | `items.move` | Change the order or the parent |
 | `items.delete` | Delete items with their children |
 | `archive.find`, `archive.get`, `archive.add`, `archive.restore` | Search the archive, read an item, archive, restore |
-| `view.get` | What is on screen: page, filters, sorting, expanded rows, open dialog |
-| `view.set` | Change those, the look (theme, status icons, density, accent, paper), and the mode (`visible` or `quiet`) |
+| `view.get` | What is on screen: page, opened item, filters, sorting, expanded rows, open dialog |
+| `view.set` | Change those, open one item with everything in it, the look (theme, status icons, density, accent, paper), and the mode (`visible` or `quiet`) |
 | `view.show` | Expand the parents, scroll to an item and mark it |
 | `history.list`, `backups.list`, `backups.restore` | As on the Admin page |
 | `stats.get` | The numbers and the chart of the Admin page, for each range |
@@ -88,6 +88,25 @@ sequenceDiagram
   from a running call, so hostile text in an item still cannot reach other files.
 - `app.set_folder` and `data.resolve` also work when no backlog is loaded.
 - **Left out on purpose:** turning agent access on or off. That switch belongs to the person.
+
+### Long answers
+
+An MCP answer is limited to `max_chars` (16,000 unless the agent asks for up to 48,000), because it
+fills the agent's context. Cutting the text at that length broke the JSON. Now the answer is always
+valid JSON with whole elements, and `more` says what is missing:
+
+```json
+{"total": 279, "items": [...], "more": {"left": 229, "next_offset": 50}}
+```
+
+| Answer | What happens |
+|--------|--------------|
+| List with `offset` (`items.find`, `archive.find`, `history.list`, `backups.list`) | As many elements as fit; go on with `offset: next_offset`. The same `more` appears when `limit` ends the list |
+| Other list | As many as fit; `more` has `left`, `of` (the field) and a hint |
+| Long text (details, export) | The beginning; `more` has `characters_left` |
+| Not even one element fits | Error `too_large` with its size |
+
+The web API has no such limit, only the `limit` of the lists.
 
 `visible` plays one item at a time in the dialog. Changes to several items at once only scroll to
 them and mark them. While an agent works in the dialog, it says so, its fields are locked, and Escape

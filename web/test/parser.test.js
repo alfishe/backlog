@@ -6,9 +6,9 @@ const { loadApp, item, plain, random, web } = require('./load');
 
 const { Parser } = loadApp();
 const save = (entries, history = []) => Parser.serialize({ entries, history });
-const FIELDS = ['title', 'status', 'priority', 'due', 'reason', 'tags', 'progress', 'body', 'archived', 'restorePath'];
+const FIELDS = ['title', 'status', 'priority', 'due', 'reason', 'tags', 'progress', 'body', 'notes', 'archived', 'restorePath'];
 const pick = items => items.map(it => ({
-  ...Object.fromEntries(FIELDS.map(f => [f, it[f] ?? null])), children: pick(it.children),
+  ...Object.fromEntries(FIELDS.map(f => [f, it[f] ?? null])), notes: it.notes || [], children: pick(it.children),
 }));
 
 test('J1: random trees survive save and load', async () => {
@@ -26,6 +26,7 @@ test('J1: random trees survive save and load', async () => {
         tags: rnd() < 0.3 ? ['a', 'б'] : [],
         progress: status === 'done' ? 100 : Math.floor(rnd() * 5) * 25,
         body: rnd() < 0.4 ? one([text(), `\n${text()}`, `${text()}\n\n> ${text()}\n`, '  indented\n- [ ] not an item']) : null,
+        notes: rnd() < 0.3 ? [1, 2, 3].slice(Math.floor(rnd() * 3)).map(n => ({ at: `2026-12-2${n}T10:00:00Z`, text: one([text(), '', `${text()}\n\n> ${text()}\n>> x\n`, '**2026-12-24T10:00:00Z**', '\\**2026-12-24T10:00:00Z**\n- [ ] not an item', '  indented']) })) : [],
         children: depth < 3 ? tree(depth + 1) : [],
       });
     });
@@ -67,4 +68,24 @@ test('the sample backlog keeps its content', async () => {
   const again = await Parser.parse(await save(first.entries, first.history));
   assert.deepEqual(plain(again.entries), plain(first.entries));
   assert.deepEqual(plain(again.history), plain(first.history));
+});
+
+test('F2: notes look as designed, and only a time starts them', async () => {
+  const md = await save([item('T', { body: 'Details', notes: [{ at: '2026-12-24T17:50:03Z', text: 'one\n\ntwo' }] })]);
+  assert.ok(md.includes('  > Details\n  >> **2026-12-24T17:50:03Z**\n  >> one\n  >> \n  >> two\n'));
+  const parse = async text => (await Parser.parse(text)).entries[0];
+  const old = await parse('- [ ] T\n  > a\n  >> b\n  >c');
+  assert.deepEqual([old.body, plain(old.notes)], ['a\n> b\nc', []], 'files without notes read as before');
+  const trimmed = await parse('- [ ] T\n  >> **2026-12-24T17:50:03Z**\n  >>\n  >> x');
+  assert.deepEqual(plain(trimmed.notes), [{ at: '2026-12-24T17:50:03Z', text: '\nx' }], 'an editor removed the space');
+  const bad = await save([item('T', { notes: [{ at: 'x\n- [ ] evil', text: 'x' }, null, { at: '2026-12-24T17:50:03Z' }] }), item('U', { notes: 5 })]);
+  assert.deepEqual(plain((await Parser.parse(bad)).entries.map(e => [e.title, e.notes])), [['T', []], ['U', []]]);
+});
+
+test('F2: a note gets a time of its own, and search finds it', () => {
+  const { withNote, searchText } = loadApp();
+  const now = Date.parse('2026-12-24T10:00:00.700Z');
+  const notes = withNote(withNote(withNote(null, ' a\r\nb ', now), '  ', now), 'c', now);
+  assert.deepEqual(plain(notes), [{ at: '2026-12-24T10:00:00Z', text: 'a\nb' }, { at: '2026-12-24T10:00:01Z', text: 'c' }]);
+  assert.ok(searchText(item('T', { notes: [{ at: notes[0].at, text: 'Найдено' }] })).includes('найдено'));
 });

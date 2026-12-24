@@ -6,6 +6,9 @@
 //   <!-- SECTION: ENTRIES -->
 //   - [ ] [P1] Title *(due: ..., reason: ..., tags: tag1 tag2, progress: 50)*
 //     - [x] [P0] Child *(progress: 100)*
+//       > Details
+//       >> **2026-12-31T12:00:00Z**
+//       >> A note, with the time it was added
 //   <!-- SECTION: HISTORY -->
 //   | Timestamp | Item ID | Action | Details |
 //   <!-- SECTION: INTEGRITY -->
@@ -15,6 +18,10 @@
 // an HTML entity. Markdown viewers still show it as a comma.
 const escapeMeta   = v => v.replace(/,/g, '&#44;');
 const unescapeMeta = v => v.replace(/&#44;/g, ',');
+
+// The line with the time that starts a note. A backslash marks a line of text that looks like one.
+const NOTE_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/;
+const NOTE_HEAD = /^(\\*)\*\*(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\*\*$/;
 
 // ---- Parser ----
 const Parser = {
@@ -82,6 +89,20 @@ const Parser = {
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
 
+      // A line of a note. Without a time line before it, it is a part of the body.
+      const noteMatch = line.match(/^(\s*)>>(?: (.*))?$/);
+      if (noteMatch) {
+        const owner = stack.findLast(s => s.item && s.depth === noteMatch[1].length / 2 - 1)?.item;
+        const text = noteMatch[2] || '', head = text.match(NOTE_HEAD);
+        if (owner && head && !head[1]) { owner.notes.push({ at: head[2], text: null }); continue; }
+        const note = owner?.notes.at(-1);
+        if (note) {
+          const own = head ? text.slice(1) : text;
+          note.text = note.text === null ? own : note.text + '\n' + own;
+          continue;
+        }
+      }
+
       // Check for body line (starts with whitespace + "> ")
       const bodyMatch = line.match(/^(\s*)>\s?(.*)$/);
       if (bodyMatch) {
@@ -140,12 +161,14 @@ const Parser = {
         collapsed: false,
         children: [],
         body: null,
+        notes: [],
         archived: archived || null,
         restorePath: restorePath || null,
       };
       stack[stack.length - 1].children.push(item);
       stack.push({ children: item.children, depth, level: item.level, item });
     }
+    walkTree(entries, it => { for (const n of it.notes) n.text ??= ''; });
     assignIds(entries);
 
     return { entries, history, meta, checksumOk };
@@ -184,6 +207,14 @@ const Parser = {
         const bodyIndent = '  '.repeat(depth + 1);
         for (const bodyLine of it.body.split('\n')) {
           lines.push(`${bodyIndent}> ${bodyLine}`);
+        }
+      }
+      if (Array.isArray(it.notes)) {
+        const noteIndent = '  '.repeat(depth + 1);
+        for (const n of it.notes) {
+          if (!NOTE_TIME.test(n?.at) || typeof n.text !== 'string') continue; // only in a JSON import
+          lines.push(`${noteIndent}>> **${n.at}**`);
+          for (const text of n.text.split('\n')) lines.push(`${noteIndent}>> ${NOTE_HEAD.test(text) ? '\\' : ''}${text}`);
         }
       }
       if (it.children?.length) {

@@ -65,6 +65,29 @@ describe('agent access', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3
     assert.equal(results[0], results[1]);
   });
 
+  test('F2: agents add, read and remove notes in both modes', async t => {
+    await Promise.all(['quiet', 'visible'].map(async mode => {
+      const app = await new App(t, `agent-notes-${mode}`, await backlog(item('One'), item('Two'))).start();
+      await app.agent('view.set', { mode });
+      const added = await app.agent('items.add', { title: 'P', note: 'start', children: [{ title: 'C', note: 'child' }] });
+      assert.equal(added.note_count, 1);
+      const ids = [await id(app, 'One'), await id(app, 'Two')];
+      await app.agent('items.edit', { ids, add_note: 'both\nlines' });
+      await app.agent('items.edit', { ids: [ids[0]], add_note: 'again', status: 'in-progress' });
+      const { notes, history } = await app.agent('items.get', { id: ids[0] });
+      assert.deepEqual(notes.map(n => n.text), ['both\nlines', 'again']);
+      assert.ok(history.some(h => h.action === 'note_added'));
+      await assert.rejects(app.agent('items.edit', { ids, remove_notes: [notes[1].at] }), { code: 'not_found' }); // not in Two
+      await app.agent('items.edit', { ids: [ids[0]], remove_notes: [notes[0].at] });
+      assert.deepEqual((await app.agent('items.get', { id: ids[0] })).notes, [notes[1]]);
+      await assert.rejects(app.agent('items.edit', { ids, add_note: ' ' }), { code: 'invalid_argument' });
+      const file = (await Parser.parse(app.read())).entries;
+      const texts = [];
+      walkTree(file, it => texts.push(...it.notes.map(n => n.text)));
+      assert.deepEqual(texts.sort(), ['again', 'both\nlines', 'child', 'start']);
+    }));
+  });
+
   test('A5: the view follows the agent', async t => {
     const many = Array.from({ length: 300 }, (_, i) => item(`Item ${i}`, { priority: i % 2 ? 'P1' : 'P3', children: i === 299 ? [item('Deep')] : [] }));
     const app = await new App(t, 'agent-view', await backlog(...many)).start();
@@ -375,6 +398,19 @@ describe('agent access', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3
     const call = await ask(3, 'tools/call', { name: 'invoke', arguments: { name: 'items.add', arguments: { title: 'Через мост' } } });
     assert.ok(!call.isError, JSON.stringify(call));
     assert.ok(app.read().includes('Через мост'));
+
+    // A long answer comes in pages that are valid and complete.
+    await app.agent('items.add', { title: 'Many', children: Array.from({ length: 120 }, (_, i) => ({ title: `Part ${i} "é"`, body: 'x' })) });
+    const seen = [];
+    for (let offset = 0, n = 10; offset !== undefined; n++) {
+      const { content: [{ text }] } = await ask(n, 'tools/call', { name: 'invoke', arguments: { name: 'items.find', arguments: { query: 'Part', limit: 100, offset }, max_chars: 3000 } });
+      const page = JSON.parse(text);
+      assert.ok(text.length <= 3000);
+      seen.push(...page.items.map(x => x.title));
+      assert.equal(page.more?.left ?? 0, 120 - seen.length);
+      offset = page.more?.next_offset;
+    }
+    assert.deepEqual(seen, Array.from({ length: 120 }, (_, i) => `Part ${i} "é"`));
 
     await app.click('Admin');
     await app.shows('claude mcp add');
