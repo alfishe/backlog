@@ -296,6 +296,8 @@ function ItemDialog({ open, mode, initial, onClose, onSubmit, recentTags = [], p
   const [due, setDue] = useStateD(initial?.due || "");
   const [tags, setTags] = useStateD(initial?.tags || []);
   const [tagInput, setTagInput] = useStateD("");
+  const [notes, setNotes] = useStateD(initial?.notes || []);
+  const [note, setNote] = useStateD(""); // not added yet
   const [reason, setReason] = useStateD(initial?.reason || "");
   const [progress, setProgress] = useStateD(snapProgress(initial?.progress ?? 0));
   const titleRef = useRefD(null);
@@ -307,7 +309,7 @@ function ItemDialog({ open, mode, initial, onClose, onSubmit, recentTags = [], p
   useEffectD(() => {
     if (!play) return;
     const set = { title: setTitle, body: setBody, priority: setPriority, status: setStatus,
-      due: v => setDue(v || ""), tags: setTags, reason: v => setReason(v || ""), progress: setProgress };
+      due: v => setDue(v || ""), tags: setTags, notes: setNotes, reason: v => setReason(v || ""), progress: setProgress };
     let open = true;
     (async () => {
       await pause(250);
@@ -342,6 +344,7 @@ function ItemDialog({ open, mode, initial, onClose, onSubmit, recentTags = [], p
       priority, status,
       due: due || null,
       tags,
+      notes: withNote(notes, note),
       reason: status === "blocked" ? reason.trim() || null : null,
       progress: outProgress
     });
@@ -351,7 +354,7 @@ function ItemDialog({ open, mode, initial, onClose, onSubmit, recentTags = [], p
 
   return (
     <Dialog open={open} onClose={onClose} width={520} labelledBy="dlg-item-title">
-      <form onSubmit={submit}>
+      <form onSubmit={submit} onKeyDown={(e) => { if (mode !== "view" && e.key === "Enter" && (e.metaKey || e.ctrlKey)) submit(e); }}>
         <DialogHeader
           id="dlg-item-title"
           eyebrow={play ? "An agent is working" : mode === "view" ? "Archived item" : mode === "edit" ? "Edit item" : (mode === "add-child" ? "Add sub-item" : "New item")}
@@ -481,6 +484,17 @@ function ItemDialog({ open, mode, initial, onClose, onSubmit, recentTags = [], p
               />
             )}
           </div>
+
+          {(mode !== "view" || notes.length > 0) && (
+            <div className="field">
+              <label className="field-label">Notes <span className="field-hint">{mode === "view" ? "read-only" : "what was tried, found, agreed; the time is added"}</span></label>
+              {mode !== "view" && (
+                <textarea className="text-input" rows={2} value={note} aria-label="New note" placeholder="Add a note…"
+                  onChange={(e) => setNote(e.target.value)}/>
+              )}
+              {notes.length > 0 && <NoteList notes={notes} onRemove={mode === "view" ? undefined : (at) => setNotes(notes.filter(n => n.at !== at))}/>}
+            </div>
+          )}
         </div>
 
         <div className="dlg-foot">

@@ -110,10 +110,21 @@ The UI must provide filters for:
 - Status (multi-select)
 - Priority (multi-select)
 - Due date range (`overdue`, `today`, `this week`, `this month`, `custom`)
-- Full-text search across titles, descriptions, block reasons, and tags
+- Full-text search across titles, descriptions, notes, block reasons, and tags
 - Scope: `all`, `top-level only`, or `current project`
 
 **Parent Visibility Rule:** When a filter or quicksearch matches a task at any level, all ancestor projects/items up to the root must remain visible in the tree so the user understands the hierarchical context. Conversely, if a project matches a filter, it may be shown collapsed unless the filter also matches its children.
+
+### 4.5a Opening an Item (REQ-F-005a)
+- A click on the title of any item, at any level, shows that item with everything in it, without filters.
+- The path to it is shown, and every step of it can be opened. `Esc` goes up one level.
+- Leaving it brings back the filters from before.
+- See [Opening an item, and notes](../architecture/open-item-and-notes.md).
+
+### 4.5b Notes (REQ-F-005b)
+- Any item may have **notes**: texts with the time they were added. They are optional.
+- They are stored with the item in the Markdown file, and archived and restored with it.
+- Search finds their text.
 
 ### 4.6 Mutations & Save (REQ-F-006)
 - Every create, update, delete, reorder, or status change triggers a **full re-save** of the master Markdown file.

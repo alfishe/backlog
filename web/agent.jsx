@@ -47,12 +47,18 @@ function readFields(args) {
     }
     out.due = out.due || null;
   }
+  if (args.note !== undefined) out.notes = withNote([], readNote(args.note));
   if ('tags' in out) out.tags = readTags(out.tags);
   if ('progress' in out) {
     if (!(out.progress >= 0 && out.progress <= 100)) throw invalid('progress must be 0 to 100');
     out.progress = snapProgress(out.progress);
   }
   return out;
+}
+
+function readNote(text) {
+  if (typeof text !== 'string' || !text.trim()) throw invalid('a note must be text');
+  return text;
 }
 
 function readTags(tags) {
@@ -77,8 +83,8 @@ function changedItem(old, patch) {
 function newItem(args, siblings, parentId, level) {
   if (typeof args !== 'object' || args === null) throw invalid('each child must be an object with a title');
   if (level > MAX_LEVELS) throw invalid(`items can be ${MAX_LEVELS} levels deep`);
-  const unknown = Object.keys(args).find(k => ![...ITEM_FIELDS, 'children', 'parent'].includes(k));
-  if (unknown) throw invalid(`unknown field ${unknown}; known: ${ITEM_FIELDS.join(', ')}, children`);
+  const unknown = Object.keys(args).find(k => ![...ITEM_FIELDS, 'note', 'children', 'parent'].includes(k));
+  if (unknown) throw invalid(`unknown field ${unknown}; known: ${ITEM_FIELDS.join(', ')}, note, children`);
   if (args.title === undefined) throw invalid('every item needs a title');
   const node = changedItem({
     status: 'open', priority: 'P2', due: null, reason: null, tags: [], progress: 0, body: null,
@@ -93,16 +99,6 @@ function newItem(args, siblings, parentId, level) {
 
 function depthOf(item) {
   return 1 + Math.max(0, ...(item.children || []).map(depthOf));
-}
-
-// Parents of an item from the top, without the item. null if there is no such item.
-function parentsOf(items, id) {
-  for (const it of items) {
-    if (it.id === id) return [];
-    const below = it.children?.length ? parentsOf(it.children, id) : null;
-    if (below) return [it, ...below];
-  }
-  return null;
 }
 
 // Move an item with everything below it. Its ID depends on the parent, so it can change.
@@ -161,6 +157,7 @@ function brief(it, path = []) {
   if (it.reason) out.reason = it.reason;
   if (it.progress > 0 && it.status !== 'done') out.progress = it.progress;
   if (it.body) out.has_body = true;
+  if (it.notes?.length) out.note_count = it.notes.length;
   if (it.children?.length) out.children = it.children.length;
   return out;
 }
@@ -177,6 +174,10 @@ function toFilters(args) {
 }
 
 const NO_FILTERS = { statuses: [], priorities: [], tags: [], dueRange: null, scope: 'all', text: '' };
+
+// What follows after this part of a list, so that agents need not work it out. Nothing at the end.
+const more = (total, offset, shown) => offset + shown < total
+  ? { more: { left: total - offset - shown, next_offset: offset + shown } } : {};
 
 function findItems(entries, args, byPriority) {
   const root = args.parent ? findItem(entries, args.parent) : null;
@@ -197,7 +198,7 @@ function findItems(entries, args, byPriority) {
       if (it.children?.length) walk(it.children, [...path, it.title]);
     }
   })(list, start);
-  return { total, items };
+  return { total, items, ...more(total, offset, items.length) };
 }
 
 // Settings by the name agents use, and the app's own name.
@@ -281,9 +282,9 @@ function agentMethods(app) {
 
     'items.get': ({ id }) => {
       const it = need(id);
-      const { has_body, ...rest } = brief(it, pathOf(id));
+      const { has_body, note_count, ...rest } = brief(it, pathOf(id));
       return {
-        ...rest, body: it.body || '', children: subItems(it.children),
+        ...rest, body: it.body || '', notes: it.notes || [], children: subItems(it.children),
         history: app().data().history.filter(h => h.itemId === id).slice(0, 20)
           .map(({ timestamp, action, details }) => ({ timestamp, action, details })),
       };
@@ -312,16 +313,23 @@ function agentMethods(app) {
       return answer(node.id);
     },
 
-    'items.edit': async ({ ids, add_tags, remove_tags, ...args }) => {
+    'items.edit': async ({ ids, add_tags, remove_tags, add_note, remove_notes, ...args }) => {
       mayChange(ids);
       ids = [...new Set(ids)];
       if (args.title !== undefined && ids.length > 1) throw invalid('title can only be changed for one item at a time');
       const patch = readFields(args);
       const add = readTags(add_tags || []), remove = readTags(remove_tags || []);
-      if (!Object.keys(patch).length && !add.length && !remove.length) throw invalid('give at least one field to change');
-      const patchFor = (it) => !add.length && !remove.length ? patch
+      if (add_note !== undefined) readNote(add_note);
+      const editsNotes = add_note !== undefined || remove_notes?.length > 0, now = Date.now();
+      if (!Object.keys(patch).length && !add.length && !remove.length && !editsNotes) throw invalid('give at least one field to change');
+      const notesFor = (it) => withNote((it.notes || []).filter(n => !remove_notes?.includes(n.at)), add_note, now);
+      const patchFor = (it) => ({ ...tagsFor(it), ...(editsNotes && { notes: notesFor(it) }) });
+      const tagsFor = (it) => !add.length && !remove.length ? patch
         : { ...patch, tags: [...new Set([...(patch.tags || it.tags || []), ...add])].filter(t => !remove.includes(t)) };
-      ids.forEach(need);
+      for (const id of ids) {
+        const missing = remove_notes?.find(at => !need(id).notes?.some(n => n.at === at));
+        if (missing) throw agentError('not_found', `item ${id} has no note from ${missing}; items.get has the times`);
+      }
       if (visible()) {
         await show(ids);
         if (ids.length === 1) {
@@ -336,6 +344,7 @@ function agentMethods(app) {
         const item = changedItem(old, patchFor(old));
         if (old.status !== item.status)     log.push({ itemId: id, action: 'status_changed',   details: `${old.status} → ${item.status}` });
         if (old.priority !== item.priority) log.push({ itemId: id, action: 'priority_changed', details: `${old.priority} → ${item.priority}` });
+        if (add_note !== undefined) log.push({ itemId: id, action: 'note_added', details: 'by an agent' });
         next = editItem(next, id, () => item);
       }
       app().edit(() => next, log, 'Changed by an agent');
@@ -375,22 +384,22 @@ function agentMethods(app) {
       return { deleted: items.map(it => ({ id: it.id, title: it.title })) };
     },
 
-    'archive.find': async ({ query, limit = 50 }) => {
+    'archive.find': async ({ query, limit = 50, offset = 0 }) => {
       const archive = await app().loadArchive();
       const items = [];
       let total = 0;
       walkTree(archive, (it, depth) => {
         if (query && !searchText(it).includes(query.trim().toLowerCase())) return;
-        if (++total <= limit) items.push({ ...brief(it), archived: it.archived, ...(depth && { inside_archived_item: true }) });
+        if (++total > offset && items.length < limit) items.push({ ...brief(it), archived: it.archived, ...(depth && { inside_archived_item: true }) });
       });
-      return { total, items };
+      return { total, items, ...more(total, offset, items.length) };
     },
 
     'archive.get': async ({ id }) => {
       const it = findItem(await app().loadArchive(), id);
       if (!it) throw agentError('not_found', `no item ${id} in the archive; look it up with archive.find`);
-      const { has_body, ...rest } = brief(it);
-      return { ...rest, archived: it.archived, body: it.body || '', children: subItems(it.children) };
+      const { has_body, note_count, ...rest } = brief(it);
+      return { ...rest, archived: it.archived, body: it.body || '', notes: it.notes || [], children: subItems(it.children) };
     },
 
     'archive.add': async ({ ids }) => {
@@ -417,7 +426,7 @@ function agentMethods(app) {
     },
 
     'view.get': () => {
-      const { view, filters, tweaks, open, rows } = app();
+      const { view, filters, tweaks, open, rows, opened } = app();
       const list = document.querySelector('.content-scroll')?.getBoundingClientRect();
       const onScreen = !list ? [] : [...document.querySelectorAll('.content-scroll .row[data-id]')].filter(row => {
         const box = row.getBoundingClientRect();
@@ -427,10 +436,11 @@ function agentMethods(app) {
       return {
         page: view, ...Object.fromEntries(Object.entries(SETTINGS).map(([name, key]) => [name, tweaks[key]])),
         filters: { query: filters.text, status: filters.statuses, priority: filters.priorities, tags: filters.tags, due: filters.dueRange, scope: filters.scope },
+        opened: opened ? { id: opened.item.id, title: opened.item.title, path: opened.parents.map(p => p.title) } : null,
         dialog: open.dialog ? { kind: open.dialog.mode, id: open.dialog.itemId } : open.question ? { kind: 'question' } : null,
         rows: rows.length,
         on_screen: onScreen.map(id => byId.get(id)).filter(Boolean)
-          .map(r => ({ id: r.item.id, title: r.item.title, status: r.item.status, level: r.depth + 1, ...(r.hasChildren && { expanded: r.expanded }) })),
+          .map(r => ({ id: r.item.id, title: r.item.title, status: r.item.status, level: r.level, ...(r.hasChildren && { expanded: r.expanded }) })),
       };
     },
 
@@ -439,6 +449,7 @@ function agentMethods(app) {
       if ((Object.keys(filters).length || args.clear_filters) && app().typing()) {
         throw agentError('busy', 'the user is typing a search');
       }
+      if (args.open) need(args.open);
       const all = (list) => list?.includes('all');
       const change = {};
       if (all(args.expand) || all(args.collapse)) {
@@ -448,7 +459,7 @@ function agentMethods(app) {
         for (const id of list || []) if (id !== 'all') { need(id); change[id] = open; }
       }
       app().set({
-        page: args.page, expanded: change,
+        page: args.page ?? (args.open !== undefined ? 'backlog' : undefined), expanded: change, open: args.open,
         settings: Object.fromEntries(Object.entries(SETTINGS).filter(([name]) => args[name] !== undefined).map(([name, key]) => [key, args[name]])),
         filters: args.clear_filters ? { ...NO_FILTERS, ...filters } : Object.keys(filters).length ? filters : undefined,
       });
@@ -465,14 +476,16 @@ function agentMethods(app) {
       return answer(id);
     },
 
-    'history.list': ({ id, limit = 50 }) => {
+    'history.list': ({ id, limit = 50, offset = 0 }) => {
       const rows = app().data().history.filter(h => !id || h.itemId === id);
-      return { total: rows.length, rows: rows.slice(0, limit).map(({ timestamp, itemId, action, details }) => ({ timestamp, id: itemId, action, details })) };
+      const page = rows.slice(offset, offset + limit).map(({ timestamp, itemId, action, details }) => ({ timestamp, id: itemId, action, details }));
+      return { total: rows.length, rows: page, ...more(rows.length, offset, page.length) };
     },
 
-    'backups.list': async ({ limit = 20 }) => {
+    'backups.list': async ({ limit = 20, offset = 0 }) => {
       const list = await app().listBackups();
-      return { total: list.length, backups: list.slice(0, limit) };
+      const page = list.slice(offset, offset + limit);
+      return { total: list.length, backups: page, ...more(list.length, offset, page.length) };
     },
 
     'backups.restore': async ({ name }) => {
@@ -637,4 +650,4 @@ function AgentCard({ access, setAccess, mode, setMode, showToast }) {
   );
 }
 
-Object.assign(window, { createAgent, agentMethods, AgentCard, NO_FILTERS, changedItem, newItem, placeItem, findItems });
+Object.assign(window, { createAgent, agentMethods, AgentCard, NO_FILTERS, MAX_LEVELS, changedItem, newItem, placeItem, findItems });

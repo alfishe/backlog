@@ -130,13 +130,25 @@ function moveBefore(items, id, targetId) {
   });
 }
 
+// ---- notes: [{ at, text }], oldest first ----
+
+// The list with one more note. `at` identifies a note in its item, so it is never there twice.
+function withNote(notes, text, now = Date.now()) {
+  const list = notes || [];
+  text = (text || '').replace(/\r\n?/g, '\n').trim();
+  if (!text) return list;
+  const last = Math.max(0, ...list.map(n => Date.parse(n.at)));
+  const at = new Date(Math.max(now, last + 1000)).toISOString().slice(0, 19) + 'Z';
+  return [...list, { at, text }];
+}
+
 // ---- filter, sort, and the rows to show ----
 
 const searchTexts = new WeakMap();
 function searchText(it) {
   let text = searchTexts.get(it);
   if (text === undefined) {
-    text = [it.title, it.body, it.reason, ...(it.tags || [])].filter(Boolean).join(" ").toLowerCase();
+    text = [it.title, it.body, it.reason, ...(it.tags || []), ...(it.notes || []).map(n => n.text)].filter(Boolean).join(" ").toLowerCase();
     searchTexts.set(it, text);
   }
   return text;
@@ -186,8 +198,29 @@ function sortByPriority(list) {
   return sorted;
 }
 
-// The visible rows from top to bottom, as one flat list.
-function flattenRows(entries, { matches = null, byPriority = false, topOnly = false, searching = false, expandedMap = {} } = {}) {
+// Parents of an item from the top, without the item. null if there is no such item.
+function parentsOf(items, id) {
+  for (const it of items) {
+    if (it.id === id) return [];
+    const below = it.children?.length ? parentsOf(it.children, id) : null;
+    if (below) return [it, ...below];
+  }
+  return null;
+}
+
+// What to show when one item is opened: `path` has its ID after those of its parents. If the
+// item is gone, the nearest parent that is still there. null means the whole backlog.
+function openedItem(entries, path) {
+  for (let i = (path?.length || 0) - 1; i >= 0; i--) {
+    const parents = parentsOf(entries, path[i]);
+    if (parents) return { item: findItem(entries, path[i]), parents };
+  }
+  return null;
+}
+
+// The visible rows from top to bottom, as one flat list. `level` is that of the entries, from 1.
+// `open` tells whether items are expanded unless expandedMap says something else.
+function flattenRows(entries, { matches = null, byPriority = false, topOnly = false, searching = false, expandedMap = {}, level = 1, open = false } = {}) {
   const rows = [];
   (function add(list, depth) {
     if (byPriority) list = sortByPriority(list);
@@ -201,9 +234,9 @@ function flattenRows(entries, { matches = null, byPriority = false, topOnly = fa
       const hasChildren = matches ? kids.some(it => matches.has(it)) : kids.length > 0;
       const match = matches ? matches.get(item) : true;
       // A parent that is shown only for its children is always open while searching.
-      const expanded = (expandedMap[item.id] ?? !item.collapsed) || (searching && !match && hasChildren);
+      const expanded = (expandedMap[item.id] ?? (open || !item.collapsed)) || (searching && !match && hasChildren);
       rows.push({
-        item, depth, expanded, hasChildren, dimmed: searching && !match,
+        item, depth, level: level + depth, expanded, hasChildren, dimmed: searching && !match,
         canMoveUp: n > 0, canMoveDown: n < total[item.priority] - 1,
       });
       if (expanded && hasChildren) add(kids, depth + 1);
@@ -377,6 +410,7 @@ const Icon = ({ name, size = 14 }) => {
     trash: <g fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><path d="M5 6h10M8 6V4h4v2M6 6l1 10h6l1-10"/></g>,
     cog: <g fill="none" stroke="currentColor" strokeWidth="1.5"><circle cx="10" cy="10" r="2.6"/><path d="M10 2v2M10 16v2M2 10h2M16 10h2M4.3 4.3l1.4 1.4M14.3 14.3l1.4 1.4M4.3 15.7l1.4-1.4M14.3 5.7l1.4-1.4"/></g>,
     list: <g fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"><line x1="6" y1="6" x2="16" y2="6"/><line x1="6" y1="10" x2="16" y2="10"/><line x1="6" y1="14" x2="16" y2="14"/><circle cx="3.5" cy="6" r="0.6" fill="currentColor"/><circle cx="3.5" cy="10" r="0.6" fill="currentColor"/><circle cx="3.5" cy="14" r="0.6" fill="currentColor"/></g>,
+    note: <path d="M4 4h12v9H9l-3.5 3v-3H4z" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round"/>,
     check: <polyline points="4,10 8,14 16,5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/>,
     download: <g fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M10 3v10M5 9l5 5 5-5M3 17h14"/></g>,
     upload: <g fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M10 16V4M5 9l5-5 5 5M3 17h14"/></g>,
@@ -834,7 +868,7 @@ Object.assign(window, {
   STATUSES, STATUS_BY_KEY, STATUS_ORDER, PRIORITIES,
   parseDate, daysBetween, isOverdue, dueRelative, fmtTimestamp, fmtBytes, fmtRelative, fmtShortDate,
   walkTree, findItem, allTags, countAll, countByStatus,
-  editItem, removeItem, moveItem, moveBefore, searchText, matchItems, flattenRows,
+  editItem, removeItem, moveItem, moveBefore, withNote, searchText, matchItems, parentsOf, openedItem, flattenRows,
   Icon, StatusIcon, ColorStatusIcon, STATUS_COLORS, STATUS_EMOJI, StatusStyleContext,
   PROGRESS_STEPS, snapProgress, progressFor, shouldShowProgress, cycleProgress, ProgressGauge,
   MarkdownUtils, ClipboardUtils, externalUrl,

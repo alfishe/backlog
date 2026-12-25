@@ -4,7 +4,7 @@
 use std::sync::OnceLock;
 
 use crate::json::{self, Value};
-use crate::registry::{cut_to_budget, validate, Code, Registry};
+use crate::registry::{fit_to_budget, validate, Code, Registry};
 
 pub const SUPPORTED_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 /// Under Claude Code's 10k-token warning for JSON at 2 chars a token.
@@ -50,7 +50,7 @@ pub fn tools() -> &'static Value {
      "detail": {"type": "string", "enum": ["brief", "full"], "default": "brief"},
      "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20}}}},
   {"name": "invoke",
-   "description": "Call a method found with search: {\"name\":\"items.get\",\"arguments\":{\"id\":\"i-1a2b\"}}. Returns its JSON result; a failure comes back with isError and what to change. Long answers are cut to max_chars.",
+   "description": "Call a method found with search: {\"name\":\"items.get\",\"arguments\":{\"id\":\"i-1a2b\"}}. Returns its JSON result; a failure comes back with isError and what to change. A long answer comes in pages: 'more' says how much is left and how to go on.",
    "inputSchema": {"type": "object", "required": ["name"], "properties": {
      "name": {"type": "string"},
      "arguments": {"type": "object", "default": {}},
@@ -138,7 +138,15 @@ fn tool_call(reg: &Registry, params: &Value) -> Value {
             let name = args.get("name").and_then(Value::as_str).unwrap_or("");
             let max_chars = args.get("max_chars").and_then(Value::as_i64).unwrap_or(DEFAULT_MAX_CHARS);
             match reg.call(name, args.get("arguments").unwrap_or(&empty)) {
-                Ok(v) => text_result(cut_to_budget(&v.dump(), max_chars as usize), false),
+                Ok(v) => {
+                    let args = args.get("arguments").unwrap_or(&empty);
+                    let offset = args.get("offset").and_then(Value::as_i64).unwrap_or(0);
+                    let pages = reg.find(name).and_then(|m| m.schema.get("properties")?.get("offset")).is_some();
+                    match fit_to_budget(v, max_chars as usize, pages.then_some(offset)) {
+                        Ok(text) => text_result(text, false),
+                        Err(e) => text_result(format!("{}: {}", e.code.name(), e.message), true),
+                    }
+                }
                 Err(e) => text_result(format!("{}: {}", e.code.name(), e.message), true),
             }
         }
@@ -235,7 +243,8 @@ mod tests {
         let r = call(r#"{"name":"invoke","arguments":{"name":"echo","max_chars":10}}"#);
         assert!(tool_text(&r).contains("max_chars must be >= 500"));
         let r = call(&format!(r#"{{"name":"invoke","arguments":{{"name":"echo","arguments":{{"text":"{}"}},"max_chars":600}}}}"#, "a".repeat(5000)));
-        assert!(tool_text(&r).len() <= 600 && tool_text(&r).contains("[cut "));
+        let part = json::parse(tool_text(&r).as_bytes()).unwrap();
+        assert!(tool_text(&r).len() <= 600 && part.get("more").unwrap().get("characters_left").is_some());
         let r = call(r#"{"name":"search","arguments":{"limit":"x"}}"#);
         assert_eq!(r.get("result").unwrap().get("isError"), Some(&Value::Bool(true)));
         let r = call(r#"{"name":"nope"}"#);

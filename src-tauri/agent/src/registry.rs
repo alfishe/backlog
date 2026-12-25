@@ -388,28 +388,79 @@ pub fn brief_params(schema: &Value) -> String {
     parts.join(", ")
 }
 
-/// The answer budget of spec §3.1: kept head, a line saying what was cut, kept tail. Counts bytes
-/// (never more than characters, so the result also fits a character budget) and never splits a
-/// UTF-8 sequence.
-/// `max_chars` counts characters (Unicode scalar values), as the spec says, not bytes.
-pub fn cut_to_budget(text: &str, max_chars: usize) -> String {
-    let total = text.chars().count();
-    if total <= max_chars {
-        return text.to_string();
+/// The answer budget of spec §3.1, in characters. An answer that is too long loses whole elements at
+/// the end of its longest list, or else the end of its longest text, so it stays valid JSON. `more`
+/// says what is missing and how to get it. `offset` is where the list starts, if the method has pages.
+pub fn fit_to_budget(mut v: Value, max_chars: usize, offset: Option<i64>) -> Result<String, Error> {
+    let size = |v: &Value| v.dump().chars().count();
+    let full = v.dump();
+    let total_chars = full.chars().count();
+    if total_chars <= max_chars {
+        return Ok(full);
     }
-    // The note at its widest (10-digit numbers), so the result never exceeds max_chars.
-    const NOTE_MAX: usize = "\n... [cut 0000000000 of 0000000000 chars; ask with a narrower filter or a larger max_chars] ...\n".len();
-    let keep = max_chars.saturating_sub(NOTE_MAX);
-    let head_chars = keep * 2 / 3;
-    let tail_chars = keep - head_chars;
-    let head = text.char_indices().nth(head_chars).map_or(text.len(), |(i, _)| i);
-    let tail_start = if tail_chars == 0 { text.len() } else { text.char_indices().nth(total - tail_chars).map_or(text.len(), |(i, _)| i) };
-    let cut = total - head_chars - tail_chars;
-    format!(
-        "{}\n... [cut {cut} of {total} chars; ask with a narrower filter or a larger max_chars] ...\n{}",
-        &text[..head],
-        &text[tail_start..]
-    )
+    let too_large = |what: String| Error::new(Code::TooLarge, format!("{what}; ask for less, or give a larger max_chars (up to {})", crate::mcp::MAX_MAX_CHARS));
+    // The space that `more` can need: numbers, a field name and the hint.
+    const MORE_MAX: usize = 260;
+    let longest = |v: &Value, list: bool| {
+        v.as_object()
+            .iter()
+            .filter(|(_, m)| matches!(m, Value::Array(_)) == list && (list || m.as_str().is_some()))
+            .map(|(k, m)| (size(m), k.clone()))
+            .max()
+    };
+    let budget_for = |part: usize| (max_chars).checked_sub(total_chars - part + MORE_MAX);
+
+    if let Some((part, key)) = longest(&v, true) {
+        let list = v.get(&key).map(Value::as_array).unwrap_or(&[]).to_vec();
+        if let Some(mut budget) = budget_for(part) {
+            budget = budget.saturating_sub(2); // the brackets
+            let mut keep = 0;
+            for element in &list {
+                let need = size(element) + 1; // with its comma
+                if need > budget {
+                    break;
+                }
+                budget -= need;
+                keep += 1;
+            }
+            if keep == 0 {
+                return Err(too_large(format!("one element of '{key}' alone has {} characters", list.first().map_or(0, size))));
+            }
+            // `left` of the method itself counts what follows after this page.
+            let after = v.get("more").and_then(|m| m.get("left")).and_then(Value::as_i64).unwrap_or(0);
+            let mut more = Value::obj([("left", (after + (list.len() - keep) as i64).into())]);
+            match offset {
+                Some(start) => more.set("next_offset", (start + keep as i64).into()),
+                None => {
+                    more.set("of", key.as_str().into());
+                    more.set("hint", "this method has no pages: ask for less, or give a larger max_chars".into());
+                }
+            }
+            v.set(&key, list[..keep].to_vec().into());
+            v.set("more", more);
+            return Ok(v.dump());
+        }
+    }
+    if let Some((part, key)) = longest(&v, false) {
+        if let Some(budget) = budget_for(part) {
+            let text = v.get(&key).and_then(Value::as_str).unwrap_or("").to_string();
+            // Escapes can make the text longer in JSON, so count it there.
+            let mut used = 2;
+            let mut end = 0;
+            for (i, c) in text.char_indices() {
+                used += size(&c.to_string().as_str().into()) - 2;
+                if used > budget {
+                    break;
+                }
+                end = i + c.len_utf8();
+            }
+            let left = text[end..].chars().count() as i64;
+            v.set(&key, text[..end].into());
+            v.set("more", Value::obj([("of", key.as_str().into()), ("characters_left", left.into()), ("hint", "give a larger max_chars to get more of it".into())]));
+            return Ok(v.dump());
+        }
+    }
+    Err(too_large(format!("the answer has {total_chars} characters")))
 }
 
 #[cfg(test)]
@@ -489,27 +540,44 @@ mod tests {
     }
 
     #[test]
-    fn budget_cut_keeps_head_tail_and_char_boundaries() {
-        assert_eq!(cut_to_budget("short", 500), "short");
-        let text = "a".repeat(5000);
-        let c = cut_to_budget(&text, 600);
-        assert!(c.chars().count() <= 600 && c.contains("[cut ") && c.starts_with('a') && c.ends_with('a'), "{c}");
-        assert!(c.contains(" of 5000 chars"));
-        // Multi-byte characters at every offset: the cut never splits one and stays in budget.
-        for prefix in 0..4 {
-            let text = "x".repeat(prefix) + &"é😀ж".repeat(2000);
-            for max in [500, 501, 502, 503, 1000, 16000] {
-                let c = cut_to_budget(&text, max);
-                assert!(c.chars().count() <= max, "{} > {max}", c.chars().count());
-                assert_eq!(c.contains("[cut "), text.chars().count() > max);
-                if max >= 1000 && text.chars().count() > max {
-                    // Counted in characters, not bytes: most of the budget is used.
-                    assert!(c.chars().count() > max * 3 / 4, "{} of {max}", c.chars().count());
-                }
+    fn long_answers_come_in_whole_pages() {
+        let list = |n: i64, first: i64| -> Value {
+            let items: Vec<Value> = (first..n).map(|i| Value::obj([("id", i.into()), ("title", "é\n\"".repeat((i % 7) as usize).as_str().into())])).collect();
+            Value::obj([("total", n.into()), ("items", items.into())])
+        };
+        assert_eq!(fit_to_budget(list(3, 0), 500, Some(0)).unwrap(), list(3, 0).dump(), "short answers stay as they are");
+        // Following next_offset gives every element once, and every page is valid and in the budget.
+        for max in [500, 501, 640, 2000, 9000] {
+            let (mut at, mut seen) = (0, Vec::new());
+            loop {
+                let text = fit_to_budget(list(300, at), max, Some(at)).unwrap();
+                assert!(text.chars().count() <= max, "{max}: {}", text.chars().count());
+                let page = crate::json::parse(text.as_bytes()).unwrap();
+                seen.extend(page.get("items").unwrap().as_array().iter().map(|x| x.get("id").unwrap().as_i64().unwrap()));
+                assert_eq!(page.get("total").unwrap().as_i64(), Some(300));
+                let Some(more) = page.get("more") else { break };
+                at = more.get("next_offset").unwrap().as_i64().unwrap();
+                assert_eq!((at, more.get("left").unwrap().as_i64()), (seen.len() as i64, Some(300 - at)));
             }
+            assert_eq!(seen, (0..300).collect::<Vec<_>>());
         }
-        // Budget smaller than the note: no head or tail, never a panic.
-        let c = cut_to_budget(&"é".repeat(100), 10);
-        assert!(c.starts_with("\n... [cut "));
+        // What the method already left out is counted, too.
+        let mut v = list(300, 0);
+        v.set("more", Value::obj([("left", 50.into()), ("next_offset", 300.into())]));
+        let page = crate::json::parse(fit_to_budget(v, 1000, Some(0)).unwrap().as_bytes()).unwrap();
+        let shown = page.get("items").unwrap().as_array().len() as i64;
+        assert_eq!(page.get("more").unwrap().get("left").unwrap().as_i64(), Some(350 - shown));
+        // No pages, a long text, and an element that never fits.
+        let page = fit_to_budget(list(300, 0), 1000, None).unwrap();
+        assert!(page.contains("\"of\":\"items\"") && !page.contains("next_offset"));
+        for max in 500..520 {
+            let text = fit_to_budget(Value::obj([("id", "x".into()), ("body", "日\n\"🎉".repeat(400).as_str().into())]), max, None).unwrap();
+            let v = crate::json::parse(text.as_bytes()).unwrap();
+            let kept = v.get("body").unwrap().as_str().unwrap().chars().count() as i64;
+            assert!(text.chars().count() <= max && kept > 0);
+            assert_eq!(v.get("more").unwrap().get("characters_left").unwrap().as_i64(), Some(1600 - kept));
+        }
+        let e = fit_to_budget(Value::obj([("items", vec![Value::from("a".repeat(900).as_str())].into())]), 600, Some(0)).unwrap_err();
+        assert!(e.code == Code::TooLarge && e.message.contains("max_chars"));
     }
 }
