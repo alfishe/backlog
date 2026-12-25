@@ -380,9 +380,17 @@ describe('desktop app', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3 
     await app.click('Open');
     await app.type('.search-input', 'zz9000');
     await until('found', async () => (await page()).rows.join() === 'ZZ9000');
+    // The old search must not hide the list even for a moment.
+    await app.run(() => {
+      window.empty = 0;
+      new MutationObserver(() => {
+        if (document.querySelector('.opened-title')?.innerText === 'ZZ9000' && !document.querySelector('.row')) window.empty++;
+      }).observe(document.body, { subtree: true, childList: true, characterData: true });
+    });
     await open('ZZ9000');
     await shows('ZZ9000', ['Backlog'], ['Epic', 'Feature', 'Task 1', 'Task 2', 'Driver']);
     await app.shows('A graphics card');
+    assert.equal(await app.run(() => window.empty), 0);
     await open('Epic');
     await shows('Epic', ['Backlog', 'ZZ9000'], ['Feature', 'Task 1', 'Task 2']);
     await open('Feature');

@@ -9946,7 +9946,13 @@ function App() {
   const counts = useMemoMain(() => countByStatus(entries), [entries]);
 
   // Typing stays quick in a large backlog: the list may follow a moment later.
-  const shownFilters = React.useDeferredValue(filters);
+  // Not when another item was opened: the old filters would hide the new list for a moment.
+  const page = useMemoMain(() => ({
+    filters,
+    path: openedState?.path
+  }), [filters, openedState?.path]);
+  const deferred = React.useDeferredValue(page);
+  const shownFilters = deferred.path === page.path ? deferred.filters : filters;
   const query = shownFilters.text?.trim() || '';
   const topOnly = shownFilters.scope === 'top';
   const matches = useMemoMain(() => matchItems(entries, shownFilters), [entries, shownFilters]);
