@@ -177,7 +177,8 @@ class App {
   // Have all changes written now, like when the window loses the focus, and wait for that.
   async saved() {
     await this.run(() => { window.dispatchEvent(new Event('blur')); });
-    await until('all is saved', () => this.run(() => !document.querySelector('.save-dot.saving')));
+    // Not from the screen: that can follow a moment after the change.
+    await until('all is saved', async () => !(await this.agent('app.info')).unsaved_changes);
   }
 
   // Same as the window's close button.

@@ -380,7 +380,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/view":
             try:
-                content = CONFIG.view.read_text(encoding="utf-8")
+                content = CONFIG.view.read_bytes().decode("utf-8")
             except FileNotFoundError:
                 content = None
             except UnicodeDecodeError:
@@ -428,7 +428,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json_response({"error": "Not a JSON object"}, 400)
                 return
             tmp = CONFIG.view.with_suffix(".json.tmp")
-            tmp.write_text(content, encoding="utf-8")
+            tmp.write_bytes(content.encode("utf-8"))  # as it is: no other line ends on Windows
             tmp.replace(CONFIG.view)
             self._json_response({"ok": True})
             return

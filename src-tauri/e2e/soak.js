@@ -57,7 +57,7 @@ async function cycle(app, n) {
     done?.click();
     return !!done;
   }));
-  await until('done', () => app.run(() => document.querySelector('.row .status-btn')?.title.startsWith('Done')));
+  await until('done', () => app.run(() => document.querySelector('.row .status-btn')?.ariaLabel.startsWith('Done')));
   await app.click('Edit item');
   await app.find('.rte-collapsed');
   await app.run(() => document.querySelector('.rte-collapsed').click());
