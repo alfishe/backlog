@@ -187,7 +187,7 @@ const [saveState, setSaveState]   = useState({status, lastSaved});
 
 **Key invariant:** `data` always reflects the latest saved or loaded state. `isDirtyRef` tracks whether there are unsaved local edits (for conflict detection).
 
-Only UI state (expanded/collapsed map) is persisted to `localStorage`. Backlog data is always sourced from `backlog.md`.
+Collapsed rows and sorting are kept in `view.json` (see architecture.md), the look in `localStorage`. Backlog data is always sourced from `backlog.md`.
 
 ### 4.3 Data Flow
 

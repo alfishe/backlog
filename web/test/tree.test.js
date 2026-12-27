@@ -6,7 +6,7 @@ const { loadApp, item, plain, random } = require('./load');
 const { generate } = require('./generate');
 
 const { Parser, assignIds, walkTree, findItem, isOverdue, daysBetween, parseDate, PRIORITIES,
-  editItem, removeItem, moveItem, moveBefore, matchItems, flattenRows, openedItem } = loadApp();
+  editItem, removeItem, moveItem, matchItems, flattenRows, openedItem } = loadApp();
 
 const old = {
   filter(items, f) {
@@ -63,12 +63,6 @@ const old = {
     while (j >= 0 && j < list.length && list[j].priority !== list[i].priority) j += dir;
     if (j >= 0 && j < list.length) [list[i], list[j]] = [list[j], list[i]];
   },
-  reorder(entries, id, targetId) {
-    const list = old.parentList(entries, id);
-    if (id === targetId || list !== old.parentList(entries, targetId)) return;
-    const [dragged] = list.splice(list.findIndex(x => x.id === id), 1);
-    list.splice(list.findIndex(x => x.id === targetId), 0, dragged);
-  },
   remove(entries, id) {
     const list = old.parentList(entries, id);
     list.splice(list.findIndex(x => x.id === id), 1);
@@ -112,7 +106,7 @@ test('J8: random edits give the same tree, and never change the previous one', (
     let entries = freeze(backlog(seed));
     for (let step = 0; step < 40; step++) {
       const all = allItems(entries), pick = () => all[Math.floor(next() * all.length)].id;
-      const id = pick(), kind = Math.floor(next() * 5);
+      const id = pick(), kind = Math.floor(next() * 4);
       if (kind === 0) {
         entries = editItem(entries, id, it => ({ ...it, status: 'done' }));
         findItem(reference, id).status = 'done';
@@ -120,13 +114,8 @@ test('J8: random edits give the same tree, and never change the previous one', (
         entries = removeItem(entries, id);
         old.remove(reference, id);
       } else if (kind === 2) {
-        const siblings = old.parentList(reference, id), target = siblings[Math.floor(next() * siblings.length)].id;
-        entries = moveBefore(entries, id, target);
-        old.reorder(reference, id, target);
-      } else if (kind === 3) {
-        const target = pick(); // often in another list
-        entries = moveBefore(entries, id, target);
-        old.reorder(reference, id, target);
+        entries = editItem(entries, id, it => ({ ...it, priority: 'P0' }));
+        findItem(reference, id).priority = 'P0';
       } else {
         const dir = next() < 0.5 ? -1 : 1;
         entries = moveItem(entries, id, dir);

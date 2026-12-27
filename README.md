@@ -165,7 +165,7 @@ The `restore-path` stores the original parent chain, allowing items to be restor
 
 - **4-level nesting** — Area → Project → Task → Sub-task
 - **6 statuses** — open, in-progress (`/`), blocked (`!`), postponed (`>`), done (`x`), cancelled (`-`)
-- **Priorities** — P0 (burning) through P3, with drag-and-drop reordering within each priority
+- **Priorities** — P0 (burning) through P3, with drag-and-drop reordering within each priority, and dropping an item into another one to nest it
 - **Progress tracking** — 0–100% per task; done auto-sets to 100%
 - **Rich text body** — optional details field with WYSIWYG editor (bold, italic, links, headings, lists, code blocks, tables, images); stored as markdown; copy to clipboard as HTML (for Google Docs/Word), Markdown, or plain text
 - **Due dates** — with overdue highlighting

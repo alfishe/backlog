@@ -146,7 +146,37 @@ const [expandedMap, setExpandedMap] = useState({});   // id → bool, persisted 
 const [saveState, setSaveState]     = useState({ status, lastSaved });
 ```
 
-Only `expandedMap` is persisted to `localStorage`. All backlog data is always sourced from `backlog.md`.
+All backlog data is always sourced from `backlog.md`. How it is shown is kept in two places:
+
+| What | Where | Why |
+|---|---|---|
+| Collapsed rows, sorting | `view.json` next to `backlog.md` | They belong to this backlog: every app that opens the folder shows the same tree |
+| Theme, density, colors, agent mode | `localStorage` | They belong to this screen |
+| Search, filters, the opened item | Not kept | A filter from yesterday would hide tasks today |
+
+### view.json
+
+```json
+{ "version": 1, "sort": "priority", "collapsed": ["i-1106glkwoph"] }
+```
+
+- It holds no data. A missing or damaged file never stops the backlog from loading or saving.
+- Only collapsed items are listed; all others are open. Fields the app does not know are kept.
+- `Storage.syncView` merges three versions: what the page and the file last agreed on, the page,
+  and the file. It writes only what changed on this page, so two windows keep each other's changes.
+  If both changed the same row, the last one wins.
+- It runs half a second after a change, every 5 seconds with the check of `backlog.md`, when the
+  window loses the focus, and before the desktop app closes. The last agreed version is also in
+  `localStorage`, so a click just before a page reload is not lost.
+- IDs are those the next load computes (`idsInFile`), so renaming or moving an item in the app
+  keeps its state. A title changed by another program opens that item again.
+
+| Backend | Reads and writes |
+|---|---|
+| Desktop | commands `load` (`doc: view`) and `save_view` |
+| Python server | `GET` and `POST /api/view`; with an older server (404) only `localStorage` is used |
+| File System Access API | the file in the chosen folder |
+| IndexedDB (Firefox, Safari without a server) | key `view`: these browsers cannot share a folder |
 
 ### 4.4 Rendering Strategy
 

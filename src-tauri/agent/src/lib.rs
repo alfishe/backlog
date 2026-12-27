@@ -26,7 +26,7 @@ const METHODS: &str = include_str!("../methods.json");
 
 const INSTRUCTIONS: &str = "Personal Backlog: the task list the user has open on screen. \
 Use search to see the methods, then invoke. Most used: items.find, items.get, items.add, items.edit. \
-Items form a tree of up to 4 levels. Take ids from items.find; they can change when an item is renamed or moved. \
+Items form a tree of up to 10 levels. Take ids from items.find; they can change when an item is renamed or moved. \
 Every change is saved to backlog.md before the answer. The user watches: view.set {mode:'visible'} plays \
 single changes on screen (about 1-2 s each), {mode:'quiet'} applies them at once; use quiet for bulk work. \
 Set status in-progress when you start on an item and done when you finish. \

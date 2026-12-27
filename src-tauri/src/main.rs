@@ -37,6 +37,7 @@ fn main() {
         commands::load,
         commands::changed,
         commands::save,
+        commands::save_view,
         commands::move_items,
         commands::list_backups,
         commands::restore_backup,

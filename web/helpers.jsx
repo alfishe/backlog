@@ -120,16 +120,6 @@ function moveItem(items, id, dir) {
   });
 }
 
-// Put an item before a sibling. Nothing changes if they are in different lists.
-function moveBefore(items, id, targetId) {
-  return editList(items, id, (list, i) => {
-    if (id === targetId || !list.some(it => it.id === targetId)) return list;
-    const rest = list.filter((_, k) => k !== i);
-    rest.splice(rest.findIndex(it => it.id === targetId), 0, list[i]);
-    return rest;
-  });
-}
-
 // ---- notes: [{ at, text }], oldest first ----
 
 // The list with one more note. `at` identifies a note in its item, so it is never there twice.
@@ -790,6 +780,23 @@ function assignIds(items, parentId = '') {
   }
 }
 
+// The IDs the items will have once the file is read again, by their IDs now. They differ after
+// an item was renamed or moved: IDs come from the titles.
+function idsInFile(entries) {
+  const ids = new Map();
+  (function add(items, parentId) {
+    const seen = new Map();
+    for (const it of items) {
+      const n = seen.get(it.title) || 0;
+      seen.set(it.title, n + 1);
+      const id = itemId(parentId, it.title, n);
+      ids.set(it.id, id);
+      if (it.children?.length) add(it.children, id);
+    }
+  })(entries, '');
+  return ids;
+}
+
 // ID for an item about to be added to siblings; never one already in use there.
 function newItemId(siblings, title, parentId = '') {
   const used = new Set(siblings.map(it => it.id));
@@ -868,9 +875,9 @@ Object.assign(window, {
   STATUSES, STATUS_BY_KEY, STATUS_ORDER, PRIORITIES,
   parseDate, daysBetween, isOverdue, dueRelative, fmtTimestamp, fmtBytes, fmtRelative, fmtShortDate,
   walkTree, findItem, allTags, countAll, countByStatus,
-  editItem, removeItem, moveItem, moveBefore, withNote, searchText, matchItems, parentsOf, openedItem, flattenRows,
+  editItem, removeItem, moveItem, withNote, searchText, matchItems, parentsOf, openedItem, flattenRows,
   Icon, StatusIcon, ColorStatusIcon, STATUS_COLORS, STATUS_EMOJI, StatusStyleContext,
   PROGRESS_STEPS, snapProgress, progressFor, shouldShowProgress, cycleProgress, ProgressGauge,
   MarkdownUtils, ClipboardUtils, externalUrl,
-  assignIds, newItemId, planArchive, planRestore, insertAtPath
+  assignIds, idsInFile, newItemId, planArchive, planRestore, insertAtPath
 });

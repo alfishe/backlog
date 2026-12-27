@@ -1,7 +1,7 @@
 // What agents can do in the desktop app: the methods of src-tauri/agent/methods.json.
 // The change to the data is the same in both modes. "visible" only plays it on screen first.
 
-const MAX_LEVELS = 4;
+const MAX_LEVELS = 10;
 // Time to look. Nobody does while the window is hidden. The page's own timers can stand still
 // for half a minute when the system thinks nobody looks, so the app does the waiting.
 const pause = (ms) => document.hidden ? tick() : Storage.backend.pause(ms);
@@ -132,6 +132,14 @@ function placeItem(entries, id, { parent, before, after }) {
   const at = sibling ? siblings.findIndex(it => it.id === sibling) + (after ? 1 : 0) : siblings.length;
   const list = [...siblings.slice(0, at), moved, ...siblings.slice(at)];
   return { entries: parentId ? editItem(rest, parentId, p => ({ ...p, children: list })) : list, moved, ids };
+}
+
+// Where an item dropped on another one goes. `zone`: before, inside or after the target.
+// The space below an open item is where its first sub-item is.
+function dropPlace(target, zone, open) {
+  const first = open && target.children?.[0];
+  if (zone === 'after' && first) return { before: first.id };
+  return zone === 'inside' ? { parent: target.id } : { [zone]: target.id };
 }
 
 const notFound = (id) => agentError('not_found', `no item ${id}; IDs change when an item is renamed or moved, look it up with items.find`);
@@ -650,4 +658,4 @@ function AgentCard({ access, setAccess, mode, setMode, showToast }) {
   );
 }
 
-Object.assign(window, { createAgent, agentMethods, AgentCard, NO_FILTERS, MAX_LEVELS, changedItem, newItem, placeItem, findItems });
+Object.assign(window, { createAgent, agentMethods, AgentCard, NO_FILTERS, MAX_LEVELS, changedItem, newItem, placeItem, dropPlace, findItems });

@@ -453,14 +453,17 @@ input { font: inherit; color: inherit; }
 .row:hover { background: oklch(0.985 0.005 80 / 0.7); }
 .row.dimmed { opacity: 0.45; }
 .row.marked { box-shadow: inset 0 0 0 2px var(--accent); }
-.row.drop-target { box-shadow: inset 0 2px 0 var(--accent); background: var(--accent-soft); }
+.row.drop-before { box-shadow: inset 0 2px 0 var(--accent); }
+.row.drop-after  { box-shadow: inset 0 -2px 0 var(--accent); }
+.row.drop-inside { box-shadow: inset 0 0 0 2px var(--accent); background: var(--accent-soft); }
 
 .row.p0 { background: linear-gradient(90deg, var(--accent-soft) 0%, transparent 60%); }
 .row.p0::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--accent); }
 
 .level-0 .title { font-weight: 600; font-size: 14.5px; }
 .level-1 .title { font-weight: 500; }
-.level-2 .title, .level-3 .title { color: var(--ink-2); }
+.level-2 .title, .level-3 .title, .level-4 .title, .level-5 .title,
+.level-6 .title, .level-7 .title, .level-8 .title, .level-9 .title { color: var(--ink-2); }
 
 .row-rail { align-self: stretch; flex-shrink: 0; }
 

@@ -25,6 +25,7 @@ class Config:
         self.port = port
         self.master = self.dir / "backlog.md"
         self.archive = self.dir / "archive.md"
+        self.view = self.dir / "view.json"
         self.backups_dir = self.dir / "backups"
         self.stats_file = self.dir / "stats.jsonl"
         self.web_dir = web_dir.resolve() if web_dir else Path(__file__).parent.parent / "webapp"
@@ -377,6 +378,16 @@ class Handler(BaseHTTPRequestHandler):
             self._json_response({"content": info["content"], "checksum": info["checksum"], "exists": True})
             return
 
+        if path == "/api/view":
+            try:
+                content = CONFIG.view.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                content = None
+            except UnicodeDecodeError:
+                content = ""  # damaged: the page then goes on without it
+            self._json_response({"content": content})
+            return
+
         if path == "/api/backups":
             self._json_response({"backups": list_backups()})
             return
@@ -405,6 +416,21 @@ class Handler(BaseHTTPRequestHandler):
             content = body.get("content", "")
             result = write_master(content)
             self._json_response(result)
+            return
+
+        if path == "/api/view":
+            content = self._read_json_body().get("content", "")
+            try:
+                valid = isinstance(json.loads(content), dict)
+            except (TypeError, ValueError):
+                valid = False
+            if not valid:
+                self._json_response({"error": "Not a JSON object"}, 400)
+                return
+            tmp = CONFIG.view.with_suffix(".json.tmp")
+            tmp.write_text(content, encoding="utf-8")
+            tmp.replace(CONFIG.view)
+            self._json_response({"ok": True})
             return
 
         if path == "/api/backups/restore":

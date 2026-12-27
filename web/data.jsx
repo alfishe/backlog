@@ -7,7 +7,7 @@
 // Realistic personal-project material: side projects, household, learning.
 // Statuses: open, in-progress, blocked, postponed, done, cancelled
 // Priorities: P0, P1, P2, P3
-// Up to 4 levels: Area → Project → Task → Sub-task
+// Up to 10 levels, for example: Group → Project → Area → Task → Sub-task
 
 const SEED_DATA = {
   entries: [

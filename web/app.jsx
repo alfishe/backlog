@@ -12,10 +12,11 @@ function loadLocalState() {
   } catch { return null; }
 }
 
-// Only UI state (expanded rows, tweaks) is persisted locally.
+// Only UI state (expanded rows, tweaks) is persisted locally. Collapsed rows and sorting are also
+// in view.json next to the backlog, for all apps that open the folder; the file wins.
 // Backlog data always lives in backlog.md — never in localStorage.
 function saveLocalState(expandedMap, tweaks) {
-  try { localStorage.setItem(LS_KEY, JSON.stringify({ expandedMap, tweaks })); } catch { /* quota / private mode */ }
+  try { localStorage.setItem(LS_KEY, JSON.stringify({ expandedMap, tweaks, view: Storage.viewState })); } catch { /* quota / private mode */ }
 }
 
 // Empty starting state — used when there is no saved data and no seed data loaded.
@@ -54,6 +55,7 @@ function App() {
   // the top, `filters` are those to return to, `expanded` is like expandedMap, but all is open first.
   const [openedState, setOpenedState] = useStateMain(null);
   const [expandedMap, setExpandedMap] = useStateMain(() => loadLocalState()?.expandedMap ?? {});
+  const [savedView] = useStateMain(() => loadLocalState()?.view); // of the last start: this one overwrites it at once
   const [saveState, setSaveState]   = useStateMain({ status: 'idle', lastSaved: data.health?.lastSave || null });
   const [toast, setToast]           = useStateMain(null);
   const [showWarning, setShowWarning] = useStateMain(false);
@@ -76,6 +78,8 @@ function App() {
   const isDirtyRef        = useRefMain(false);
   const saveTimerRef      = useRefMain(null); // set while a save is due
   const saveRequestRef    = useRefMain({});   // label and options of the last triggerSave
+  const viewTimerRef      = useRefMain(null); // set while view.json is due
+  const tweaksRef         = useRefMain(tweaks);
   const editSeqRef        = useRefMain(0); // tells whether edits arrived during a save
   const writingRef        = useRefMain(Promise.resolve());
   const searchedAtRef     = useRefMain(0); // when the user last typed in the search field
@@ -87,7 +91,7 @@ function App() {
     renderData(latestData.current);
   };
 
-  useEffectMain(() => { latestExpandedMap.current = expandedMap; }, [expandedMap]);
+  useEffectMain(() => { latestExpandedMap.current = expandedMap; tweaksRef.current = tweaks; }, [expandedMap, tweaks]);
 
   useEffectMain(() => {
     document.documentElement.style.setProperty('--accent-hue', tweaks.accent_hue);
@@ -139,6 +143,8 @@ function App() {
         // API mode needs no init — server is already running.
 
         if (cancelled) return;
+        // A page closed right after a click did not get to view.json: that click counts now.
+        Storage.viewState = savedView;
         await loadBacklog(() => cancelled);
       } catch (e) {
         if (!cancelled) setLoadError(e.message);
@@ -153,6 +159,60 @@ function App() {
 
   // For the benchmark: when the page became usable.
   React.useLayoutEffect(() => { if (!isLoading) performance.mark('app-ready'); }, [isLoading]);
+
+  // ---- view.json ----
+  // The page as the file describes it. `map` tells which rows are expanded, by the IDs in `entries`.
+  const viewOf = (entries, map) => {
+    const ids = idsInFile(entries);
+    const collapsed = Object.keys(map).filter(id => map[id] === false).map(id => ids.get(id) ?? id);
+    return { sort: tweaksRef.current.sort_mode, collapsed, ids: new Set(ids.values()) };
+  };
+  // Never throws: the backlog works without its view, and the next check tries again.
+  const syncView = async () => {
+    clearTimeout(viewTimerRef.current);
+    viewTimerRef.current = null;
+    try {
+      await Storage.syncView(() => viewOf(latestData.current.entries, latestExpandedMap.current), showView);
+      saveLocalState(latestExpandedMap.current, tweaksRef.current);
+    } catch (e) { console.warn('view.json:', e); }
+  };
+  const showSort = (sort_mode) => {
+    tweaksRef.current = { ...tweaksRef.current, sort_mode };
+    setTweak({ sort_mode });
+  };
+  const showView = ({ sort, expanded }) => {
+    const now = new Map([...idsInFile(latestData.current.entries)].map(([id, inFile]) => [inFile, id]));
+    const change = Object.fromEntries(Object.entries(expanded).map(([id, open]) => [now.get(id) ?? id, open]));
+    latestExpandedMap.current = { ...latestExpandedMap.current, ...change };
+    setExpandedMap(m => ({ ...m, ...change }));
+    if (sort) showSort(sort);
+  };
+  const renameExpanded = (ids) => {
+    const rename = (m) => {
+      const next = { ...m };
+      const changed = Object.entries(ids).filter(([old, id]) => old !== id && old in m);
+      for (const [old] of changed) delete next[old];
+      for (const [old, id] of changed) next[id] = m[old];
+      return changed.length ? next : m;
+    };
+    setExpandedMap(rename);
+    setOpenedState(o => {
+      const id = o && (ids[o.path.at(-1)] ?? o.path.at(-1));
+      const parents = o && parentsOf(latestData.current.entries, id);
+      return parents ? { ...o, path: [...parents.map(p => p.id), id], expanded: rename(o.expanded) } : o;
+    });
+  };
+  // Data read from the file has the IDs of the file: rows, and the opened item, keep their state.
+  const replaceData = (next) => {
+    const ids = idsInFile(latestData.current.entries);
+    setData(next);
+    renameExpanded(Object.fromEntries(ids));
+  };
+  useEffectMain(() => {
+    if (Storage._viewSeen === null) return; // not loaded yet
+    clearTimeout(viewTimerRef.current);
+    viewTimerRef.current = setTimeout(syncView, 500);
+  }, [expandedMap, tweaks.sort_mode, data.entries]);
 
   // Persist expanded/collapsed row state and tweaks locally. Data itself lives in backlog.md.
   useEffectMain(() => {
@@ -177,11 +237,22 @@ function App() {
     try { parsed = await Storage.open(); }
     catch (e) { setLoadError(e.message); throw e; }
     const newData = await show(parsed);
+    // Read before the list is shown, so that it does not jump.
+    const inFile = idsInFile(latestData.current.entries);
+    const known  = idsInFile(parsed.entries);
+    let map = Object.fromEntries(Object.entries(latestExpandedMap.current)
+      .map(([id, open]) => [inFile.get(id) ?? id, open]).filter(([id]) => known.has(id)));
+    let sort;
+    await Storage.syncView(() => viewOf(parsed.entries, map), change => { map = { ...map, ...change.expanded }; sort = change.sort; })
+      .catch(e => console.warn('view.json:', e));
     if (isCancelled?.()) return;
 
     cancelSave(); // a pending save would hold the data being replaced
     isDirtyRef.current = false;
-    setData(newData);
+    replaceData(newData);
+    latestExpandedMap.current = map;
+    setExpandedMap(map);
+    if (sort) showSort(sort);
     setLoadError(null);
     setNeedsConnect(false);
     setSaveState({ status: 'idle', lastSaved: newData.health.lastSave });
@@ -192,10 +263,11 @@ function App() {
       onChange: async (fresh) => {
         const next = await show(fresh);
         if (isDirtyRef.current) return false; // edited meanwhile: the save will report the conflict
-        setData(next);
+        replaceData(next);
         showToast('Reloaded from disk');
         return true;
       },
+      onTick: syncView,
     });
   });
 
@@ -294,6 +366,7 @@ function App() {
   // The desktop window is about to close. Resolves to true if nothing would be lost.
   const handleClosing = async () => {
     const error = await saveAll();
+    if (viewTimerRef.current) await syncView();
     if (error && error.code !== 'conflict') {
       setConfirm({
         title:   'Your last changes are not saved',
@@ -308,7 +381,10 @@ function App() {
 
   // Leaving the window is a good moment to save: some ways of quitting cannot be held.
   useEffectMain(() => {
-    const save = () => { if (saveTimerRef.current) saveNow(); };
+    const save = () => {
+      if (saveTimerRef.current) saveNow();
+      if (viewTimerRef.current) syncView();
+    };
     const onHide = () => { if (document.visibilityState === 'hidden') save(); };
     const onUnload = (e) => {
       if (!isDirtyRef.current || Storage.mode === 'desktop') return; // held by handleClosing there
@@ -400,8 +476,22 @@ function App() {
     moveWithinPriority: (id, dir) => edit(items => moveItem(items, id, dir),
       [{ itemId: id, action: 'item_reordered', details: `moved ${dir < 0 ? 'up' : 'down'}` }]),
 
-    reorder: (draggedId, targetId) => edit(items => moveBefore(items, draggedId, targetId),
-      [{ itemId: draggedId, action: 'item_reordered', details: `dropped before ${targetId}` }], 'Reordered'),
+    drop: (id, targetId, zone, open) => {
+      const target = findLatest(targetId);
+      if (!target) return;
+      const to = dropPlace(target, zone, open);
+      if (to.before === id) return; // it is there already
+      const all = latestData.current.entries;
+      let place;
+      try { place = placeItem(all, id, to); }
+      catch (e) { showToast(`Not moved: ${e.message}`, 'warn'); return; }
+      const { entries, moved, ids } = place;
+      const parent = parentsOf(entries, moved.id).at(-1);
+      const nested = parent?.id !== parentsOf(all, id).at(-1)?.id;
+      edit(() => entries, [{ itemId: moved.id, action: nested ? 'item_moved' : 'item_reordered', details: `dropped ${zone} ${targetId}` }],
+        nested ? (parent ? `Moved into ${parent.title}` : 'Moved to the top level') : 'Reordered');
+      renameExpanded(ids);
+    },
 
     addNote: (id, text) => edit(items => editItem(items, id, it => ({ ...it, notes: withNote(it.notes, text) })),
       [{ itemId: id, action: 'note_added', details: 'on the page of the item' }], 'Note added'),
@@ -770,19 +860,7 @@ function App() {
     forceSave: () => triggerSave('Saved by an agent'),
     typing: () => Date.now() - searchedAtRef.current < 3000,
     edit, saveAll, show: showItems, playDialog, playQuestion,
-    renameExpanded: (ids) => {
-      const rename = (m) => {
-        const next = { ...m };
-        for (const [old, id] of Object.entries(ids)) if (old !== id && old in m) { next[id] = m[old]; delete next[old]; }
-        return next;
-      };
-      setExpandedMap(rename);
-      setOpenedState(o => {
-        const id = o && (ids[o.path.at(-1)] ?? o.path.at(-1));
-        const parents = o && parentsOf(latestData.current.entries, id);
-        return parents ? { ...o, path: [...parents.map(p => p.id), id], expanded: rename(o.expanded) } : o;
-      });
-    },
+    renameExpanded,
     loadArchive: readArchive, archive: archiveItems, restore: restoreItems,
     listBackups: () => Storage.listBackups(), restoreBackup,
     set: ({ page, settings, filters, expanded, open }) => ReactDOM.flushSync(() => {
@@ -935,7 +1013,7 @@ function App() {
                 ))}
                 <span className="legend-sep">·</span>
                 <span className="legend-hint">
-                  {tweaks.sort_mode === 'manual' ? <>Drag rows to reorder · </> : <>Auto-sorted by priority · drag/arrows reorder within priority · </>}
+                  {tweaks.sort_mode === 'manual' ? <>Drag rows to reorder, or into another one · </> : <>Auto-sorted by priority · drag/arrows reorder within priority, drag into a row to nest · </>}
                   click a title to open it · <kbd>/</kbd> search · <kbd>n</kbd> new{opened && <> · <kbd>Esc</kbd> back</>}
                 </span>
               </div>

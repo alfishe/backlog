@@ -301,6 +301,58 @@ describe('desktop app', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3 
     await until('dropped', () => titles(app.read()).join('') === 'BAC');
   });
 
+  test('E6: an item is dropped into another one, and too deep is refused', async t => {
+    const chain = n => item(`L${n}`, { children: n < 10 ? [chain(n + 1)] : [] });
+    const app = await new App(t, 'nest', await backlog(chain(1), item('A'), item('B'))).start();
+    const drop = (from, to, at) => app.run((from, to, at) => {
+      const row = title => [...document.querySelectorAll('.row')].find(r => r.querySelector('.title').innerText === title);
+      const dataTransfer = new DataTransfer();
+      const send = (type, title) => {
+        const { top, height } = row(title).getBoundingClientRect();
+        row(title).dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer, clientY: top + height * at }));
+      };
+      send('dragstart', from);
+      setTimeout(() => { send('dragover', to); send('drop', to); }, 100);
+    }, from, to, at);
+    await drop('B', 'A', 0.5);
+    await until('B is in A', () => /^- .*A.*\n {2}- .*B/m.test(app.read()));
+    await drop('A', 'L10', 0.5);
+    await app.shows('10 levels deep');
+    const canAdd = title => app.run(title => {
+      const row = [...document.querySelectorAll('.row')].find(r => r.querySelector('.title').innerText === title);
+      return !!row.querySelector('[aria-label="Add sub-item"]');
+    }, title);
+    assert.deepEqual([await canAdd('L9'), await canAdd('L10')], [true, false], 'no level 11');
+    await drop('B', 'A', 0.1);
+    await until('B is out again', () => /^- .*B.*\n- .*A/m.test(app.read()));
+  });
+
+  test('V1: collapsed rows and sorting are in view.json, and there after a restart', async t => {
+    const app = await new App(t, 'view', await backlog(item('A', { children: [item('a1')] }), item('B', { priority: 'P0', children: [item('b1')] }))).start();
+    const rows = () => app.run(() => [...document.querySelectorAll('.row .title')].map(e => e.innerText).join(' '));
+    await until('all is open', async () => await rows() === 'B b1 A a1');
+    const find = async title => (await app.agent('items.find', { query: title })).items.find(i => i.title === title).id;
+    const view = () => JSON.parse(app.read('view.json'));
+    const a = await find('A');
+    await app.agent('view.set', { collapse: [a], sort: 'manual' });
+    await until('saved', () => view().collapsed.join() === a && view().sort === 'manual');
+    // Renamed: the file gets the ID of the next load.
+    await app.agent('items.edit', { ids: [a], title: 'AA' });
+    await until('renamed', () => view().collapsed.length === 1 && view().collapsed[0] !== a);
+    await app.close();
+    assert.equal(await app.hasExited(), 0);
+    await app.start();
+    await until('as before', async () => await rows() === 'AA B b1');
+    // Another program changes it.
+    fs.writeFileSync(app.file('view.json'), JSON.stringify({ sort: 'manual', collapsed: [await find('B')] }));
+    await until('taken over', async () => await rows() === 'AA a1 B', 20000);
+    // A click just before closing.
+    await app.agent('view.set', { collapse: ['all'] });
+    await app.close();
+    assert.equal(await app.hasExited(), 0);
+    assert.equal(view().collapsed.length, 2);
+  });
+
   test('E6: a long list has only the rows on screen, and works with the others', async t => {
     // All kinds of content, because every row must have the same height.
     const items = Array.from({ length: 400 }, (_, i) => item(`N${i}`, [
@@ -398,7 +450,6 @@ describe('desktop app', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3 
     await open('Task 1');
     await shows('Task 1', ['Backlog', 'ZZ9000', 'Epic', 'Feature'], []);
     await app.shows('Checked twice');
-    assert.ok(await app.run(() => ![...document.querySelectorAll('button')].some(b => b.innerText.trim() === 'New sub-item')), 'no fifth level');
 
     // Up one level, a new item in what is open, and a rename that changes the ID.
     await app.shortcut('Escape');

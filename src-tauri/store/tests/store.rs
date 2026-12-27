@@ -292,3 +292,17 @@ fn threads_take_turns() {
     });
     assert_eq!(store.load(Doc::Backlog).unwrap().content, "40");
 }
+
+#[test]
+fn the_view_is_a_file_of_its_own() {
+    let (dir, store, rev) = setup("one");
+    assert!(!store.load(Doc::View).unwrap().exists);
+    store.save_view("{}").unwrap();
+    store.save_view("{\"collapsed\": []}").unwrap();
+    assert_eq!(read(dir.path(), "view.json"), "{\"collapsed\": []}");
+    assert_eq!(store.load(Doc::View).unwrap().content, "{\"collapsed\": []}");
+    // The backlog did not change, and there is no backup of a view.
+    assert!(!store.changed(&rev).unwrap());
+    store.save("two", &rev).unwrap();
+    assert_eq!(store.list_backups().unwrap().len(), 1);
+}
