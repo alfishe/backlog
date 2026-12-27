@@ -223,8 +223,8 @@ const ItemRow = React.memo(function ItemRow({ item, depth, expanded, hasChildren
       )}
 
       {item.tags?.length > 0 && (
-        <span className="tags">
-          {item.tags.map(t => <span key={t} className="tag">#{t}</span>)}
+        <span className="tags" title={item.tags.map(t => `#${t}`).join(" ")}>
+          {item.tags.map(t => <span key={t} className="tag">#{shortTag(t)}</span>)}
         </span>
       )}
 
@@ -297,7 +297,7 @@ function BacklogTree({ rows, setExpanded, onOpen, onMutate, query, statusStyle, 
       open:        (id) => latest.current.onOpen(id),
       setStatus:   mutate('setStatus'),
       setPriority: mutate('setPriority'),
-      move:        mutate('moveWithinPriority'),
+      move:        mutate('move'),
       addChild:    mutate('addChild'),
       edit:        mutate('editItem'),
       remove:      mutate('deleteItem'),

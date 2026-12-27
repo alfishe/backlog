@@ -598,6 +598,9 @@ input { font: inherit; color: inherit; }
 
 .tags { display: inline-flex; gap: 4px; flex-shrink: 0; }
 .tag { font-family: var(--font-mono); font-size: 10.5px; color: var(--ink-2); padding: 1px 6px; border-radius: 99px; border: 1px solid var(--rule); background: var(--paper); }
+/* In a row the tags give way first, so that the title stays readable. */
+.row .tags { flex-shrink: 10000; min-width: 0; overflow: hidden; }
+.row .tag  { flex-shrink: 0; }
 
 .reason { font-style: italic; font-size: 12px; color: var(--status-blocked); flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }
 

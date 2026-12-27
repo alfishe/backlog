@@ -611,6 +611,9 @@ input { font: inherit; color: inherit; }
 
 .tags { display: inline-flex; gap: 4px; flex-shrink: 0; }
 .tag { font-family: var(--font-mono); font-size: 10.5px; color: var(--ink-2); padding: 1px 6px; border-radius: 99px; border: 1px solid var(--rule); background: var(--paper); }
+/* In a row the tags give way first, so that the title stays readable. */
+.row .tags { flex-shrink: 10000; min-width: 0; overflow: hidden; }
+.row .tag  { flex-shrink: 0; }
 
 .reason { font-style: italic; font-size: 12px; color: var(--status-blocked); flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }
 
@@ -1978,14 +1981,22 @@ function replaceAt(list, i, value) {
 const editItem = (items, id, change) => editList(items, id, (list, i) => replaceAt(list, i, change(list[i])));
 const removeItem = (items, id) => editList(items, id, (list, i) => list.filter((_, k) => k !== i));
 
-// Swap with the nearest sibling of the same priority. dir: -1 up, +1 down.
-function moveItem(items, id, dir) {
+// Swap with the nearest sibling on screen. dir: -1 up, +1 down. In a list sorted by priority
+// that is one of the same priority. matches: the items a filter shows, null means all.
+function moveItem(items, id, dir, {
+  byPriority = false,
+  matches = null
+} = {}) {
   return editList(items, id, (list, i) => {
+    const skip = it => byPriority && it.priority !== list[i].priority || matches && !matches.has(it);
     let j = i + dir;
-    while (list[j] && list[j].priority !== list[i].priority) j += dir;
+    while (list[j] && skip(list[j])) j += dir;
     return list[j] ? replaceAt(replaceAt(list, i, list[j]), j, list[i]) : list;
   });
 }
+
+// A tag as a row shows it: of a UUID only the first part, there is no room for more.
+const shortTag = tag => tag.replace(/([0-9a-f]{8})(-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi, '$1');
 
 // ---- notes: [{ at, text }], oldest first ----
 
@@ -2099,11 +2110,12 @@ function flattenRows(entries, {
     if (byPriority) list = sortByPriority(list);
     if (matches) list = list.filter(it => matches.has(it));
     const total = {},
-      before = {}; // siblings per priority: items move only among those
-    for (const it of list) total[it.priority] = (total[it.priority] || 0) + 1;
+      before = {}; // siblings an item can change places with, see moveItem
+    const group = it => byPriority ? it.priority : 'all';
+    for (const it of list) total[group(it)] = (total[group(it)] || 0) + 1;
     for (const item of list) {
-      const n = before[item.priority] || 0;
-      before[item.priority] = n + 1;
+      const n = before[group(item)] || 0;
+      before[group(item)] = n + 1;
       const kids = topOnly ? [] : item.children || [];
       const hasChildren = matches ? kids.some(it => matches.has(it)) : kids.length > 0;
       const match = matches ? matches.get(item) : true;
@@ -2117,7 +2129,7 @@ function flattenRows(entries, {
         hasChildren,
         dimmed: searching && !match,
         canMoveUp: n > 0,
-        canMoveDown: n < total[item.priority] - 1
+        canMoveDown: n < total[group(item)] - 1
       });
       if (expanded && hasChildren) add(kids, depth + 1);
     }
@@ -3290,6 +3302,7 @@ Object.assign(window, {
   editItem,
   removeItem,
   moveItem,
+  shortTag,
   withNote,
   searchText,
   matchItems,
@@ -5905,11 +5918,12 @@ const ItemRow = React.memo(function ItemRow({
   }), item.due && /*#__PURE__*/React.createElement("span", {
     className: `due ${overdue ? "overdue" : ""}`
   }, dueRelative(item)), item.tags?.length > 0 && /*#__PURE__*/React.createElement("span", {
-    className: "tags"
+    className: "tags",
+    title: item.tags.map(t => `#${t}`).join(" ")
   }, item.tags.map(t => /*#__PURE__*/React.createElement("span", {
     key: t,
     className: "tag"
-  }, "#", t))), item.status === "blocked" && item.reason && /*#__PURE__*/React.createElement("span", {
+  }, "#", shortTag(t)))), item.status === "blocked" && item.reason && /*#__PURE__*/React.createElement("span", {
     className: "reason",
     title: item.reason
   }, "\u21B3 ", item.reason), /*#__PURE__*/React.createElement("span", {
@@ -6039,7 +6053,7 @@ function BacklogTree({
       open: id => latest.current.onOpen(id),
       setStatus: mutate('setStatus'),
       setPriority: mutate('setPriority'),
-      move: mutate('moveWithinPriority'),
+      move: mutate('move'),
       addChild: mutate('addChild'),
       edit: mutate('editItem'),
       remove: mutate('deleteItem'),
@@ -10076,7 +10090,10 @@ function App() {
         details: `${it.priority} → ${priority}`
       }]);
     },
-    moveWithinPriority: (id, dir) => edit(items => moveItem(items, id, dir), [{
+    move: (id, dir) => edit(items => moveItem(items, id, dir, {
+      byPriority: tweaks.sort_mode === 'priority',
+      matches: matchItems(items, shownFilters)
+    }), [{
       itemId: id,
       action: 'item_reordered',
       details: `moved ${dir < 0 ? 'up' : 'down'}`
@@ -10841,7 +10858,7 @@ function App() {
     className: "legend-sep"
   }, "\xB7"), /*#__PURE__*/React.createElement("span", {
     className: "legend-hint"
-  }, tweaks.sort_mode === 'manual' ? /*#__PURE__*/React.createElement(React.Fragment, null, "Drag rows to reorder, or into another one \xB7 ") : /*#__PURE__*/React.createElement(React.Fragment, null, "Auto-sorted by priority \xB7 drag/arrows reorder within priority, drag into a row to nest \xB7 "), "click a title to open it \xB7 ", /*#__PURE__*/React.createElement("kbd", null, "/"), " search \xB7 ", /*#__PURE__*/React.createElement("kbd", null, "n"), " new", opened && /*#__PURE__*/React.createElement(React.Fragment, null, " \xB7 ", /*#__PURE__*/React.createElement("kbd", null, "Esc"), " back")))), /*#__PURE__*/React.createElement("div", {
+  }, tweaks.sort_mode === 'manual' ? /*#__PURE__*/React.createElement(React.Fragment, null, "Drag rows or use the arrows to reorder, or drag into another one \xB7 ") : /*#__PURE__*/React.createElement(React.Fragment, null, "Auto-sorted by priority \xB7 drag/arrows reorder within priority, drag into a row to nest \xB7 "), "click a title to open it \xB7 ", /*#__PURE__*/React.createElement("kbd", null, "/"), " search \xB7 ", /*#__PURE__*/React.createElement("kbd", null, "n"), " new", opened && /*#__PURE__*/React.createElement(React.Fragment, null, " \xB7 ", /*#__PURE__*/React.createElement("kbd", null, "Esc"), " back")))), /*#__PURE__*/React.createElement("div", {
     className: "content-scroll"
   }, opened && /*#__PURE__*/React.createElement(OpenedItem, {
     item: opened.item,

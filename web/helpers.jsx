@@ -111,14 +111,19 @@ function replaceAt(list, i, value) {
 const editItem   = (items, id, change) => editList(items, id, (list, i) => replaceAt(list, i, change(list[i])));
 const removeItem = (items, id) => editList(items, id, (list, i) => list.filter((_, k) => k !== i));
 
-// Swap with the nearest sibling of the same priority. dir: -1 up, +1 down.
-function moveItem(items, id, dir) {
+// Swap with the nearest sibling on screen. dir: -1 up, +1 down. In a list sorted by priority
+// that is one of the same priority. matches: the items a filter shows, null means all.
+function moveItem(items, id, dir, { byPriority = false, matches = null } = {}) {
   return editList(items, id, (list, i) => {
+    const skip = it => (byPriority && it.priority !== list[i].priority) || (matches && !matches.has(it));
     let j = i + dir;
-    while (list[j] && list[j].priority !== list[i].priority) j += dir;
+    while (list[j] && skip(list[j])) j += dir;
     return list[j] ? replaceAt(replaceAt(list, i, list[j]), j, list[i]) : list;
   });
 }
+
+// A tag as a row shows it: of a UUID only the first part, there is no room for more.
+const shortTag = tag => tag.replace(/([0-9a-f]{8})(-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi, '$1');
 
 // ---- notes: [{ at, text }], oldest first ----
 
@@ -215,11 +220,12 @@ function flattenRows(entries, { matches = null, byPriority = false, topOnly = fa
   (function add(list, depth) {
     if (byPriority) list = sortByPriority(list);
     if (matches) list = list.filter(it => matches.has(it));
-    const total = {}, before = {}; // siblings per priority: items move only among those
-    for (const it of list) total[it.priority] = (total[it.priority] || 0) + 1;
+    const total = {}, before = {}; // siblings an item can change places with, see moveItem
+    const group = it => byPriority ? it.priority : 'all';
+    for (const it of list) total[group(it)] = (total[group(it)] || 0) + 1;
     for (const item of list) {
-      const n = before[item.priority] || 0;
-      before[item.priority] = n + 1;
+      const n = before[group(item)] || 0;
+      before[group(item)] = n + 1;
       const kids = topOnly ? [] : item.children || [];
       const hasChildren = matches ? kids.some(it => matches.has(it)) : kids.length > 0;
       const match = matches ? matches.get(item) : true;
@@ -227,7 +233,7 @@ function flattenRows(entries, { matches = null, byPriority = false, topOnly = fa
       const expanded = (expandedMap[item.id] ?? (open || !item.collapsed)) || (searching && !match && hasChildren);
       rows.push({
         item, depth, level: level + depth, expanded, hasChildren, dimmed: searching && !match,
-        canMoveUp: n > 0, canMoveDown: n < total[item.priority] - 1,
+        canMoveUp: n > 0, canMoveDown: n < total[group(item)] - 1,
       });
       if (expanded && hasChildren) add(kids, depth + 1);
     }
@@ -875,7 +881,7 @@ Object.assign(window, {
   STATUSES, STATUS_BY_KEY, STATUS_ORDER, PRIORITIES,
   parseDate, daysBetween, isOverdue, dueRelative, fmtTimestamp, fmtBytes, fmtRelative, fmtShortDate,
   walkTree, findItem, allTags, countAll, countByStatus,
-  editItem, removeItem, moveItem, withNote, searchText, matchItems, parentsOf, openedItem, flattenRows,
+  editItem, removeItem, moveItem, shortTag, withNote, searchText, matchItems, parentsOf, openedItem, flattenRows,
   Icon, StatusIcon, ColorStatusIcon, STATUS_COLORS, STATUS_EMOJI, StatusStyleContext,
   PROGRESS_STEPS, snapProgress, progressFor, shouldShowProgress, cycleProgress, ProgressGauge,
   MarkdownUtils, ClipboardUtils, externalUrl,

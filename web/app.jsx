@@ -473,7 +473,8 @@ function App() {
         [{ itemId: id, action: 'priority_changed', details: `${it.priority} → ${priority}` }]);
     },
 
-    moveWithinPriority: (id, dir) => edit(items => moveItem(items, id, dir),
+    move: (id, dir) => edit(items => moveItem(items, id, dir, {
+        byPriority: tweaks.sort_mode === 'priority', matches: matchItems(items, shownFilters) }),
       [{ itemId: id, action: 'item_reordered', details: `moved ${dir < 0 ? 'up' : 'down'}` }]),
 
     drop: (id, targetId, zone, open) => {
@@ -1013,7 +1014,7 @@ function App() {
                 ))}
                 <span className="legend-sep">·</span>
                 <span className="legend-hint">
-                  {tweaks.sort_mode === 'manual' ? <>Drag rows to reorder, or into another one · </> : <>Auto-sorted by priority · drag/arrows reorder within priority, drag into a row to nest · </>}
+                  {tweaks.sort_mode === 'manual' ? <>Drag rows or use the arrows to reorder, or drag into another one · </> : <>Auto-sorted by priority · drag/arrows reorder within priority, drag into a row to nest · </>}
                   click a title to open it · <kbd>/</kbd> search · <kbd>n</kbd> new{opened && <> · <kbd>Esc</kbd> back</>}
                 </span>
               </div>

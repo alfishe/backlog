@@ -301,6 +301,25 @@ describe('desktop app', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3 
     await until('dropped', () => titles(app.read()).join('') === 'BAC');
   });
 
+  test('E6: sorted by hand, the arrows move an item past other priorities; tags leave room for the title', async t => {
+    const tags = ['ai', 'import-2026-12-24', 'agents', 'mcp', 'server', 'knowledge', 'agent:agent-knowledge-system', 'uuid:532da959-ce89-4c35-ab21-c39186c950b0'];
+    tags.push(...tags.slice(0, 6).map(tag => `${tag}-and-one-more-long-tag`));
+    const app = await new App(t, 'arrows', await backlog(item('Knowledge system', { priority: 'P2', tags }), item('Proxy', { priority: 'P3' }), item('Agent', { priority: 'P1' }))).start();
+    await app.agent('view.set', { sort: 'manual' });
+    await app.shows('Knowledge system');
+    await app.click('Move up'); // the last enabled one: Agent
+    await until('moved', () => titles(app.read()).join() === 'Knowledge system,Agent,Proxy');
+    const row = await app.run(() => {
+      const row = [...document.querySelectorAll('.row')].find(r => r.querySelector('.tags'));
+      const title = row.querySelector('.title'), tags = row.querySelector('.tags');
+      return { cut: title.scrollWidth > title.clientWidth, text: tags.innerText, all: tags.title, out: row.scrollWidth > row.clientWidth };
+    });
+    assert.equal(row.cut, false, 'the whole title is visible');
+    assert.equal(row.out, false, 'nothing sticks out of the row');
+    assert.ok(row.text.includes('#uuid:532da959') && !row.text.includes('ce89'));
+    assert.ok(row.all.includes(`#${tags[7]}`), 'the full tag is in the tooltip');
+  });
+
   test('E6: an item is dropped into another one, and too deep is refused', async t => {
     const chain = n => item(`L${n}`, { children: n < 10 ? [chain(n + 1)] : [] });
     const app = await new App(t, 'nest', await backlog(chain(1), item('A'), item('B'))).start();

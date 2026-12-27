@@ -74,7 +74,7 @@ node --test src-tauri/e2e/app.test.js   # E2E_HIDDEN=1 keeps the windows hidden
 | E3 | Change the file on disk during an edit: both choices work, and the other version is in `backups/` |
 | E4 | Insert a link; import a broken file and see the error |
 | E5 | Export writes the file; web links open outside the app; `javascript:` and `file:` links do not |
-| E6 | Reorder by drag and drop and by keyboard; drop into another item, but not below level 10; including rows that start off screen |
+| E6 | Reorder by drag and drop and by keyboard; the arrows go past other priorities when sorted by hand; long tags leave room for the title; drop into another item, but not below level 10; including rows that start off screen |
 | F1 | Open an item at every level from a filtered list, add, rename, go up, filters come back ([design](../architecture/open-item-and-notes.md)) |
 | F2 | Notes: dialog, opened item, search, archive; agents add and remove them in both modes |
 | E7 | Hostile text in an item runs no script, and the page cannot leave the app |
