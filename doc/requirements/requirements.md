@@ -129,7 +129,7 @@ The UI must provide filters for:
 - Search finds their text.
 
 ### 4.6 Mutations & Save (REQ-F-006)
-- Every create, update, delete, reorder, or status change triggers a **full re-save** of the master Markdown file.
+- Every create, update, delete, reorder, or status change triggers a **full re-save** of the master Markdown file. Quick changes one after another share a save: at most one every 3 seconds.
 - The save is **atomic**: write to a temp file, verify the integrity marker, then rename over the original.
 - On save failure, the UI shows a non-dismissible banner and keeps the in-memory state intact so the user can retry or export.
 

@@ -197,7 +197,9 @@ input { font: inherit; color: inherit; }
 .header-btn:hover { background: var(--bg-2); color: var(--ink); }
 
 .save-indicator { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink-3); font-family: var(--font-mono); }
-.save-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+/* Room for the longest text, so that nothing next to it moves with every save. */
+.save-label { min-width: 18ch; white-space: nowrap; }
+.save-dot { flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
 .save-dot.saving { background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
 .save-dot.error { background: var(--danger); }
 @keyframes pulse { 50% { opacity: 0.4; } }
@@ -611,8 +613,10 @@ input { font: inherit; color: inherit; }
 
 .tags { display: inline-flex; gap: 4px; flex-shrink: 0; }
 .tag { font-family: var(--font-mono); font-size: 10.5px; color: var(--ink-2); padding: 1px 6px; border-radius: 99px; border: 1px solid var(--rule); background: var(--paper); }
-/* In a row the tags give way first, so that the title stays readable. */
-.row .tags { flex-shrink: 10000; min-width: 0; overflow: hidden; }
+/* In a row the title comes first: tags and reason start at no width and grow into the room
+   that is left. With flex-shrink the title would lose a part of a pixel, and so get an ellipsis. */
+.row .tags   { flex: 10000 1 0; min-width: 0; max-width: max-content; overflow: hidden; }
+.row .reason { flex: 10000 1 0; min-width: 0; }
 .row .tag  { flex-shrink: 0; }
 
 .reason { font-style: italic; font-size: 12px; color: var(--status-blocked); flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }
@@ -1459,6 +1463,7 @@ input { font: inherit; color: inherit; }
 @keyframes peek-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
 .peek-above { animation-name: peek-in-above; }
 @keyframes peek-in-above { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: none; } }
+.peek-hint { margin-bottom: 9px; padding-bottom: 8px; border-bottom: 1px solid var(--rule); color: var(--ink-2); overflow-wrap: anywhere; }
 .peek-head { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 8px; }
 .peek-head .pri { flex-shrink: 0; margin-top: 1px; }
 .peek-title { font-weight: 600; font-size: 14px; line-height: 1.35; letter-spacing: -0.01em; overflow-wrap: anywhere; }
@@ -2853,7 +2858,8 @@ function ProgressGauge({
   value,
   onClick,
   interactive = false,
-  size = "sm"
+  size = "sm",
+  inRow = false
 }) {
   const v = snapProgress(value);
   const filled = v / 25; // 0..4
@@ -2863,7 +2869,7 @@ function ProgressGauge({
     onClick: onClick,
     role: interactive ? "button" : undefined,
     tabIndex: interactive ? 0 : undefined,
-    title: `${v}% complete${interactive ? " — click to change" : ""}`,
+    [inRow ? 'data-hint' : 'title']: `${v}% complete${interactive ? " — click to change" : ""}`,
     "aria-label": `Progress ${v} percent`
   }, segs.map((on, i) => /*#__PURE__*/React.createElement("span", {
     key: i,
@@ -5678,13 +5684,16 @@ function StatusPopover({
   }), /*#__PURE__*/React.createElement("span", null, s.label))));
 }
 
-// Detail popover shown after the mouse rests on a row for HOVER_PEEK_DELAY ms.
+// Detail popover shown after the mouse rests on a row for HOVER_PEEK_DELAY ms. It is the only
+// one there: what the mouse is on says its part in data-hint, which comes first in the popover.
+// The buttons at the end of a row have labels of their own (data-tip) and no popover.
 const HOVER_PEEK_DELAY = 1000;
 const DOUBLE_CLICK_DELAY = 250;
 function ItemPeek({
   item,
   statusStyle,
-  anchor
+  anchor,
+  hint
 }) {
   const ref = useRef(null);
   const [pos, setPos] = useState({
@@ -5726,7 +5735,9 @@ function ItemPeek({
       top: pos.top
     },
     role: "tooltip"
-  }, /*#__PURE__*/React.createElement("div", {
+  }, hint && /*#__PURE__*/React.createElement("div", {
+    className: "peek-hint"
+  }, hint), /*#__PURE__*/React.createElement("div", {
     className: "peek-head"
   }, /*#__PURE__*/React.createElement("span", {
     className: `pri pri-${item.priority}`
@@ -5787,7 +5798,7 @@ const ItemRow = React.memo(function ItemRow({
 }) {
   const [statusOpen, setStatusOpen] = useState(false);
   const [priOpen, setPriOpen] = useState(false);
-  const [peek, setPeek] = useState(null); // { x, y } once the mouse has rested for HOVER_PEEK_DELAY
+  const [peek, setPeek] = useState(null); // { x, y, hint } once the mouse has rested for HOVER_PEEK_DELAY
   const peekTimer = useRef(null);
   const clearPeek = () => {
     clearTimeout(peekTimer.current);
@@ -5803,9 +5814,12 @@ const ItemRow = React.memo(function ItemRow({
     } = e;
     clearTimeout(peekTimer.current);
     setPeek(null);
+    if (e.target.closest(".row-actions")) return;
+    const hint = e.target.closest("[data-hint]")?.dataset.hint;
     peekTimer.current = setTimeout(() => setPeek({
       x,
-      y
+      y,
+      hint
     }), HOVER_PEEK_DELAY);
   };
   // A click opens the item. It waits a moment, because a double click edits it.
@@ -5848,7 +5862,8 @@ const ItemRow = React.memo(function ItemRow({
   }, peek && ReactDOM.createPortal(/*#__PURE__*/React.createElement(ItemPeek, {
     item: item,
     statusStyle: statusStyle,
-    anchor: peek
+    anchor: peek,
+    hint: peek.hint
   }), document.body), /*#__PURE__*/React.createElement("span", {
     className: "row-rail",
     style: {
@@ -5864,7 +5879,7 @@ const ItemRow = React.memo(function ItemRow({
     size: 12
   })), /*#__PURE__*/React.createElement("span", {
     className: "drag-handle",
-    title: "Drag to the edge of a row to put the item next to it, to the middle to put it inside"
+    "data-hint": "Drag to the edge of a row to put the item next to it, to the middle to put it inside"
   }, /*#__PURE__*/React.createElement(Icon, {
     name: "drag",
     size: 14
@@ -5873,7 +5888,8 @@ const ItemRow = React.memo(function ItemRow({
   }, /*#__PURE__*/React.createElement("button", {
     className: "status-btn",
     onClick: () => setStatusOpen(v => !v),
-    title: `${STATUS_BY_KEY[item.status].label} — click to change`
+    "data-hint": `${STATUS_BY_KEY[item.status].label} — click to change`,
+    "aria-label": `${STATUS_BY_KEY[item.status].label} — click to change`
   }, /*#__PURE__*/React.createElement(StatusIcon, {
     status: item.status,
     style: statusStyle,
@@ -5888,7 +5904,8 @@ const ItemRow = React.memo(function ItemRow({
   }, /*#__PURE__*/React.createElement("button", {
     className: `pri pri-${item.priority}`,
     onClick: () => setPriOpen(v => !v),
-    title: "Change priority"
+    "data-hint": `${item.priority} — click to change`,
+    "aria-label": "Change priority"
   }, item.priority === "P0" && /*#__PURE__*/React.createElement("span", {
     className: "p0-dot"
   }), item.priority), priOpen && /*#__PURE__*/React.createElement(PriorityPicker, {
@@ -5909,23 +5926,24 @@ const ItemRow = React.memo(function ItemRow({
     }
   }, renderTitle()), item.notes?.length > 0 && /*#__PURE__*/React.createElement("span", {
     className: "note-mark",
-    title: `${item.notes.length} note${item.notes.length > 1 ? "s" : ""}`
+    "data-hint": `${item.notes.length} note${item.notes.length > 1 ? "s" : ""}`
   }, /*#__PURE__*/React.createElement(Icon, {
     name: "note",
     size: 12
   }), item.notes.length), shouldShowProgress(item) && /*#__PURE__*/React.createElement(ProgressGauge, {
-    value: progressFor(item)
+    value: progressFor(item),
+    inRow: true
   }), item.due && /*#__PURE__*/React.createElement("span", {
     className: `due ${overdue ? "overdue" : ""}`
   }, dueRelative(item)), item.tags?.length > 0 && /*#__PURE__*/React.createElement("span", {
-    className: "tags",
-    title: item.tags.map(t => `#${t}`).join(" ")
+    className: "tags"
   }, item.tags.map(t => /*#__PURE__*/React.createElement("span", {
     key: t,
-    className: "tag"
+    className: "tag",
+    "data-hint": `#${t}`
   }, "#", shortTag(t)))), item.status === "blocked" && item.reason && /*#__PURE__*/React.createElement("span", {
     className: "reason",
-    title: item.reason
+    "data-hint": item.reason
   }, "\u21B3 ", item.reason), /*#__PURE__*/React.createElement("span", {
     className: "row-spacer"
   }), /*#__PURE__*/React.createElement("span", {
@@ -7691,14 +7709,17 @@ function agentMethods(app) {
   const needBackup = async name => {
     if (!(await app().listBackups()).some(b => b.name === name)) throw agentError('not_found', `no backup ${name}; backups.list has the names`);
   };
-  const saved = async () => {
-    const error = await app().saveAll();
+  const saved = async (save = app().saveAll) => {
+    const error = await save();
     if (!error) return;
     if (error.code === 'conflict') {
       throw agentError('busy', 'Not saved yet: backlog.md was changed by another program, and the user has to choose a version');
     }
     throw agentError('internal', `The change is on screen but could not be saved: ${error.message}`);
   };
+
+  // After a change to items. In a quick series the file follows up to 3 s after the answer.
+  const savedSoon = () => saved(app().saveOrLater);
 
   // The list can follow a moment after the filters.
   const settled = async () => {
@@ -7777,7 +7798,7 @@ function agentMethods(app) {
         details: node.title
       }], 'Added by an agent');
       if (visible()) app().show([node.id]);
-      await saved();
+      await savedSoon();
       return answer(node.id);
     },
     'items.edit': async ({
@@ -7848,7 +7869,7 @@ function agentMethods(app) {
       }
       app().edit(() => next, log, 'Changed by an agent');
       if (visible()) app().show(ids);
-      await saved();
+      await savedSoon();
       return {
         items: ids.map(answer)
       };
@@ -7874,7 +7895,7 @@ function agentMethods(app) {
       }], 'Moved by an agent');
       app().renameExpanded(ids);
       if (visible()) app().show([moved.id]);
-      await saved();
+      await savedSoon();
       return answer(moved.id);
     },
     'items.delete': async ({
@@ -7894,7 +7915,7 @@ function agentMethods(app) {
         action: 'item_deleted',
         details: `final: ${it.status}`
       })), 'Deleted by an agent');
-      await saved();
+      await savedSoon();
       return {
         deleted: items.map(it => ({
           id: it.id,
@@ -9481,6 +9502,11 @@ function saveLocalState(expandedMap, tweaks) {
   } catch {/* quota / private mode */}
 }
 
+// Every save writes the whole file, so quick changes one after another share a save. The first
+// one after a pause is saved soon, the others at most SAVE_EVERY ms after the save before.
+const SAVE_SOON = 600,
+  SAVE_EVERY = 3000;
+
 // Empty starting state — used when there is no saved data and no seed data loaded.
 function buildEmptyData() {
   const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => ({
@@ -9590,6 +9616,8 @@ function App() {
   const isDirtyRef = useRefMain(false);
   const saveTimerRef = useRefMain(null); // set while a save is due
   const saveRequestRef = useRefMain({}); // label and options of the last triggerSave
+  const saveStartedRef = useRefMain(-Infinity); // performance.now() when the last save began
+  const saveErrorRef = useRefMain(null); // of the last save
   const viewTimerRef = useRefMain(null); // set while view.json is due
   const tweaksRef = useRefMain(tweaks);
   const editSeqRef = useRefMain(0); // tells whether edits arrived during a save
@@ -9797,6 +9825,8 @@ function App() {
     if (isCancelled?.()) return;
     cancelSave(); // a pending save would hold the data being replaced
     isDirtyRef.current = false;
+    saveErrorRef.current = null;
+    saveRequestRef.current = {};
     replaceData(newData);
     latestExpandedMap.current = map;
     setExpandedMap(map);
@@ -9868,16 +9898,22 @@ function App() {
   const triggerSave = (label, options) => {
     isDirtyRef.current = true;
     editSeqRef.current++;
+    // A save that may replace the file on disk stays one, also if more edits come before it.
     saveRequestRef.current = {
       label,
-      options
+      force: options?.force || saveRequestRef.current.force
     };
     setSaveState(prev => ({
       ...prev,
       status: 'saving'
     }));
-    cancelSave();
-    saveTimerRef.current = setTimeout(saveNow, 600);
+    if (options?.now) {
+      saveNow();
+      return;
+    } // without a timer: those sleep in a hidden window
+    if (saveTimerRef.current) return;
+    const wait = Math.max(SAVE_SOON, saveStartedRef.current + SAVE_EVERY - performance.now());
+    saveTimerRef.current = setTimeout(saveNow, wait);
   };
   const cancelSave = () => {
     clearTimeout(saveTimerRef.current);
@@ -9899,8 +9935,12 @@ function App() {
     const seq = editSeqRef.current;
     const {
       label,
-      options
+      force = false
     } = saveRequestRef.current;
+    saveRequestRef.current = {
+      label
+    };
+    saveStartedRef.current = performance.now();
     const d = latestData.current;
     let warning;
     try {
@@ -9911,8 +9951,11 @@ function App() {
         });
         ({
           warning
-        } = await Storage.save(content, options));
+        } = await Storage.save(content, {
+          force
+        }));
       }
+      saveErrorRef.current = null;
       if (seq !== editSeqRef.current) return null; // edited while saving: the next save is already due
       isDirtyRef.current = false;
       const now = new Date().toISOString();
@@ -9934,6 +9977,7 @@ function App() {
       if (warning) showToast(warning, 'warn');else if (label) showToast(label);
       return null;
     } catch (e) {
+      saveErrorRef.current = e;
       setSaveState(prev => ({
         ...prev,
         status: 'error'
@@ -9949,6 +9993,14 @@ function App() {
     let error = null;
     while (isDirtyRef.current && !error) error = await saveNow();
     return error;
+  };
+
+  // For agents, after a change: like saveAll, but if the last save has only just begun, leave this
+  // one to the timer and do not wait. Not in a hidden window, where the timer may sleep, and not
+  // after an error, so that the agent gets to know about it.
+  const saveOrLater = async () => {
+    const later = saveTimerRef.current && !document.hidden && !saveErrorRef.current && performance.now() - saveStartedRef.current < SAVE_EVERY;
+    return later ? null : saveAll();
   };
 
   // The desktop window is about to close. Resolves to true if nothing would be lost.
@@ -10032,7 +10084,8 @@ function App() {
   const keepMine = () => {
     setConfirm(null);
     triggerSave('Saved', {
-      force: true
+      force: true,
+      now: true
     });
   };
 
@@ -10514,6 +10567,7 @@ function App() {
           entries: a.entries,
           history: a.history
         });
+        saveErrorRef.current = null;
         if (!edited) {
           isDirtyRef.current = false;
           setSaveState({
@@ -10646,6 +10700,7 @@ function App() {
     typing: () => Date.now() - searchedAtRef.current < 3000,
     edit,
     saveAll,
+    saveOrLater,
     show: showItems,
     playDialog,
     playQuestion,
@@ -10732,7 +10787,9 @@ function App() {
         text: v
       });
     },
-    onForceSave: () => triggerSave('Saved manually'),
+    onForceSave: () => triggerSave('Saved manually', {
+      now: true
+    }),
     onOpenImportExport: () => setImportExportOpen(true),
     theme: tweaks.theme,
     onSetTheme: t => setTweak('theme', t)
@@ -10900,8 +10957,12 @@ function App() {
     tweaks: tweaks,
     setTweak: setTweak,
     onClose: () => setView('backlog'),
-    onForceSave: () => triggerSave('Force-saved'),
-    onForceBackup: () => triggerSave('Force-backed up'),
+    onForceSave: () => triggerSave('Force-saved', {
+      now: true
+    }),
+    onForceBackup: () => triggerSave('Force-backed up', {
+      now: true
+    }),
     onCompact: compactHistory,
     onRestore: handleRestore,
     onChangeFolder: storageMode === 'desktop' ? handleConnect : null,
@@ -11239,7 +11300,9 @@ function Header({
     className: `save-indicator ${saveState.status}`
   }, /*#__PURE__*/React.createElement("span", {
     className: `save-dot ${saveState.status}`
-  }), saveLabel)));
+  }), /*#__PURE__*/React.createElement("span", {
+    className: "save-label"
+  }, saveLabel))));
 }
 
 // ----- Import / Export dialog -----

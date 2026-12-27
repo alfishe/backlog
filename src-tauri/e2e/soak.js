@@ -173,6 +173,7 @@ async function whileReading(app, work) {
       } while (Date.now() - start < ROUND);
       const oneCycle = (Date.now() - start) / count;
 
+      await app.saved();
       if (await entriesOf(app.read()) !== expected[round % 2]) throw new Error(`Round ${round}: backlog.md is not as expected`);
       if ((await Parser.parse(app.read('archive.md'))).entries.length) throw new Error(`Round ${round}: archive.md is not empty`);
       const errors = await app.run(() => window.errors.splice(0));

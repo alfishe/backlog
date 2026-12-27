@@ -45,11 +45,13 @@ function StatusPopover({ value, style, onChange, onClose, anchorRect }) {
   );
 }
 
-// Detail popover shown after the mouse rests on a row for HOVER_PEEK_DELAY ms.
+// Detail popover shown after the mouse rests on a row for HOVER_PEEK_DELAY ms. It is the only
+// one there: what the mouse is on says its part in data-hint, which comes first in the popover.
+// The buttons at the end of a row have labels of their own (data-tip) and no popover.
 const HOVER_PEEK_DELAY = 1000;
 const DOUBLE_CLICK_DELAY = 250;
 
-function ItemPeek({ item, statusStyle, anchor }) {
+function ItemPeek({ item, statusStyle, anchor, hint }) {
   const ref = useRef(null);
   const [pos, setPos] = useState({ left: anchor.x, top: anchor.y, below: true });
 
@@ -74,6 +76,7 @@ function ItemPeek({ item, statusStyle, anchor }) {
 
   return (
     <div ref={ref} className={`peek ${pos.below ? "" : "peek-above"}`} style={{ left: pos.left, top: pos.top }} role="tooltip">
+      {hint && <div className="peek-hint">{hint}</div>}
       <div className="peek-head">
         <span className={`pri pri-${item.priority}`}>{item.priority === "P0" && <span className="p0-dot"/>}{item.priority}</span>
         <span className="peek-title">{item.title}</span>
@@ -113,7 +116,7 @@ const ItemRow = React.memo(function ItemRow({ item, depth, expanded, hasChildren
   level, canMoveUp, canMoveDown, dimmed, query, drop, marked }) {
   const [statusOpen, setStatusOpen] = useState(false);
   const [priOpen, setPriOpen] = useState(false);
-  const [peek, setPeek] = useState(null); // { x, y } once the mouse has rested for HOVER_PEEK_DELAY
+  const [peek, setPeek] = useState(null); // { x, y, hint } once the mouse has rested for HOVER_PEEK_DELAY
   const peekTimer = useRef(null);
 
   const clearPeek = () => { clearTimeout(peekTimer.current); peekTimer.current = null; setPeek(null); };
@@ -123,7 +126,9 @@ const ItemRow = React.memo(function ItemRow({ item, depth, expanded, hasChildren
     const { clientX: x, clientY: y } = e;
     clearTimeout(peekTimer.current);
     setPeek(null);
-    peekTimer.current = setTimeout(() => setPeek({ x, y }), HOVER_PEEK_DELAY);
+    if (e.target.closest(".row-actions")) return;
+    const hint = e.target.closest("[data-hint]")?.dataset.hint;
+    peekTimer.current = setTimeout(() => setPeek({ x, y, hint }), HOVER_PEEK_DELAY);
   };
   // A click opens the item. It waits a moment, because a double click edits it.
   const clickTimer = useRef(null);
@@ -164,7 +169,7 @@ const ItemRow = React.memo(function ItemRow({ item, depth, expanded, hasChildren
       onMouseDown={clearPeek}
       onDragStartCapture={clearPeek}
     >
-      {peek && ReactDOM.createPortal(<ItemPeek item={item} statusStyle={statusStyle} anchor={peek}/>, document.body)}
+      {peek && ReactDOM.createPortal(<ItemPeek item={item} statusStyle={statusStyle} anchor={peek} hint={peek.hint}/>, document.body)}
       <span className="row-rail" style={{ width: depth * 18 }}/>
 
       <button
@@ -176,13 +181,14 @@ const ItemRow = React.memo(function ItemRow({ item, depth, expanded, hasChildren
         {hasChildren && <Icon name={expanded ? "chevron" : "chevronRight"} size={12}/>}
       </button>
 
-      <span className="drag-handle" title="Drag to the edge of a row to put the item next to it, to the middle to put it inside"><Icon name="drag" size={14}/></span>
+      <span className="drag-handle" data-hint="Drag to the edge of a row to put the item next to it, to the middle to put it inside"><Icon name="drag" size={14}/></span>
 
       <span className="status-wrap">
         <button
           className="status-btn"
           onClick={() => setStatusOpen(v => !v)}
-          title={`${STATUS_BY_KEY[item.status].label} — click to change`}
+          data-hint={`${STATUS_BY_KEY[item.status].label} — click to change`}
+          aria-label={`${STATUS_BY_KEY[item.status].label} — click to change`}
         >
           <StatusIcon status={item.status} style={statusStyle} size={14}/>
         </button>
@@ -193,7 +199,7 @@ const ItemRow = React.memo(function ItemRow({ item, depth, expanded, hasChildren
       </span>
 
       <span className="pri-wrap">
-        <button className={`pri pri-${item.priority}`} onClick={() => setPriOpen(v => !v)} title="Change priority">
+        <button className={`pri pri-${item.priority}`} onClick={() => setPriOpen(v => !v)} data-hint={`${item.priority} — click to change`} aria-label="Change priority">
           {item.priority === "P0" && <span className="p0-dot"/>}
           {item.priority}
         </button>
@@ -211,11 +217,11 @@ const ItemRow = React.memo(function ItemRow({ item, depth, expanded, hasChildren
       </span>
 
       {item.notes?.length > 0 && (
-        <span className="note-mark" title={`${item.notes.length} note${item.notes.length > 1 ? "s" : ""}`}><Icon name="note" size={12}/>{item.notes.length}</span>
+        <span className="note-mark" data-hint={`${item.notes.length} note${item.notes.length > 1 ? "s" : ""}`}><Icon name="note" size={12}/>{item.notes.length}</span>
       )}
 
       {shouldShowProgress(item) && (
-        <ProgressGauge value={progressFor(item)} />
+        <ProgressGauge value={progressFor(item)} inRow/>
       )}
 
       {item.due && (
@@ -223,13 +229,13 @@ const ItemRow = React.memo(function ItemRow({ item, depth, expanded, hasChildren
       )}
 
       {item.tags?.length > 0 && (
-        <span className="tags" title={item.tags.map(t => `#${t}`).join(" ")}>
-          {item.tags.map(t => <span key={t} className="tag">#{shortTag(t)}</span>)}
+        <span className="tags">
+          {item.tags.map(t => <span key={t} className="tag" data-hint={`#${t}`}>#{shortTag(t)}</span>)}
         </span>
       )}
 
       {item.status === "blocked" && item.reason && (
-        <span className="reason" title={item.reason}>↳ {item.reason}</span>
+        <span className="reason" data-hint={item.reason}>↳ {item.reason}</span>
       )}
 
       <span className="row-spacer"/>

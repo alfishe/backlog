@@ -78,7 +78,7 @@ async function measure() {
     await tick();
     const choice = [...document.querySelectorAll('.status-pop-item')].find(b => b.innerText.trim() === status);
     result.edit[status] = await time(() => choice.click(), () => button().title.startsWith(status));
-    // Losing the focus saves at once, without the 600 ms delay.
+    // Losing the focus saves at once, without the delay.
     result.save[status] = await time(() => window.dispatchEvent(new Event('blur')), saved);
     await wait(50);
   }

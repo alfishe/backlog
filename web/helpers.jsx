@@ -464,7 +464,7 @@ function cycleProgress(p) {
 
 // 4-segment gauge (visual representation of 0/25/50/75/100).
 // 0 = empty, 100 = all 4 filled.
-function ProgressGauge({ value, onClick, interactive = false, size = "sm" }) {
+function ProgressGauge({ value, onClick, interactive = false, size = "sm", inRow = false }) {
   const v = snapProgress(value);
   const filled = v / 25; // 0..4
   const segs = [0, 1, 2, 3].map(i => i < filled);
@@ -474,7 +474,7 @@ function ProgressGauge({ value, onClick, interactive = false, size = "sm" }) {
       onClick={onClick}
       role={interactive ? "button" : undefined}
       tabIndex={interactive ? 0 : undefined}
-      title={`${v}% complete${interactive ? " — click to change" : ""}`}
+      {...{ [inRow ? 'data-hint' : 'title']: `${v}% complete${interactive ? " — click to change" : ""}` }}
       aria-label={`Progress ${v} percent`}
     >
       {segs.map((on, i) => (

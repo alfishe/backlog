@@ -199,7 +199,7 @@ Mutate data object → setData(newData)
     │
     ├─► Immediate re-render (React)
     │
-    └─► Debounced save (300ms)
+    └─► Save after 600 ms, at most one every 3 s
          │
          ▼
         Parser.serialize(data) → markdown string

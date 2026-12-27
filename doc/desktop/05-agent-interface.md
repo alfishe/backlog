@@ -80,7 +80,9 @@ sequenceDiagram
 | `app.open_link` | Open a web or mail link |
 | `app.info` | Version and commit, folder, sizes, number of items, unsaved changes |
 
-- A change answers only after the file is saved. If saving fails, the answer is that error.
+- A change answers after the file is saved. In a quick series there is one save every 3 s, and the answers
+  do not wait for it; `data.save` does. If saving fails, that error is the answer, or the answer to the next change.
+  While the window is hidden every change is saved before its answer, because timers may sleep there.
 - IDs come from the title and parent. Moving changes them at once, renaming when the file is loaded
   again. Each answer has the current ones, and an unknown ID gets an error that says to search again.
 - **Files:** `data.export`, `data.import` and `app.set_folder` take an absolute path. An existing file

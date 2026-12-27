@@ -19,6 +19,10 @@ function saveLocalState(expandedMap, tweaks) {
   try { localStorage.setItem(LS_KEY, JSON.stringify({ expandedMap, tweaks, view: Storage.viewState })); } catch { /* quota / private mode */ }
 }
 
+// Every save writes the whole file, so quick changes one after another share a save. The first
+// one after a pause is saved soon, the others at most SAVE_EVERY ms after the save before.
+const SAVE_SOON = 600, SAVE_EVERY = 3000;
+
 // Empty starting state — used when there is no saved data and no seed data loaded.
 function buildEmptyData() {
   const days = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(day => ({ day, count: 0 }));
@@ -78,6 +82,8 @@ function App() {
   const isDirtyRef        = useRefMain(false);
   const saveTimerRef      = useRefMain(null); // set while a save is due
   const saveRequestRef    = useRefMain({});   // label and options of the last triggerSave
+  const saveStartedRef    = useRefMain(-Infinity); // performance.now() when the last save began
+  const saveErrorRef      = useRefMain(null); // of the last save
   const viewTimerRef      = useRefMain(null); // set while view.json is due
   const tweaksRef         = useRefMain(tweaks);
   const editSeqRef        = useRefMain(0); // tells whether edits arrived during a save
@@ -249,6 +255,8 @@ function App() {
 
     cancelSave(); // a pending save would hold the data being replaced
     isDirtyRef.current = false;
+    saveErrorRef.current = null;
+    saveRequestRef.current = {};
     replaceData(newData);
     latestExpandedMap.current = map;
     setExpandedMap(map);
@@ -303,10 +311,13 @@ function App() {
   const triggerSave = (label, options) => {
     isDirtyRef.current = true;
     editSeqRef.current++;
-    saveRequestRef.current = { label, options };
+    // A save that may replace the file on disk stays one, also if more edits come before it.
+    saveRequestRef.current = { label, force: options?.force || saveRequestRef.current.force };
     setSaveState(prev => ({ ...prev, status: 'saving' }));
-    cancelSave();
-    saveTimerRef.current = setTimeout(saveNow, 600);
+    if (options?.now) { saveNow(); return; } // without a timer: those sleep in a hidden window
+    if (saveTimerRef.current) return;
+    const wait = Math.max(SAVE_SOON, saveStartedRef.current + SAVE_EVERY - performance.now());
+    saveTimerRef.current = setTimeout(saveNow, wait);
   };
 
   const cancelSave = () => {
@@ -327,14 +338,17 @@ function App() {
     cancelSave();
     if (!isDirtyRef.current) return null;
     const seq = editSeqRef.current;
-    const { label, options } = saveRequestRef.current;
+    const { label, force = false } = saveRequestRef.current;
+    saveRequestRef.current = { label };
+    saveStartedRef.current = performance.now();
     const d = latestData.current;
     let warning;
     try {
       if (Storage.mode !== 'local') {
         const content = await Parser.serialize({ entries: d.entries, history: d.history });
-        ({ warning } = await Storage.save(content, options));
+        ({ warning } = await Storage.save(content, { force }));
       }
+      saveErrorRef.current = null;
       if (seq !== editSeqRef.current) return null; // edited while saving: the next save is already due
       isDirtyRef.current = false;
       const now = new Date().toISOString();
@@ -348,6 +362,7 @@ function App() {
       else if (label) showToast(label);
       return null;
     } catch (e) {
+      saveErrorRef.current = e;
       setSaveState(prev => ({ ...prev, status: 'error' }));
       if (e.code === 'conflict') askConflict();
       else showToast('Save failed: ' + e.message, 'err');
@@ -361,6 +376,15 @@ function App() {
     let error = null;
     while (isDirtyRef.current && !error) error = await saveNow();
     return error;
+  };
+
+  // For agents, after a change: like saveAll, but if the last save has only just begun, leave this
+  // one to the timer and do not wait. Not in a hidden window, where the timer may sleep, and not
+  // after an error, so that the agent gets to know about it.
+  const saveOrLater = async () => {
+    const later = saveTimerRef.current && !document.hidden && !saveErrorRef.current
+      && performance.now() - saveStartedRef.current < SAVE_EVERY;
+    return later ? null : saveAll();
   };
 
   // The desktop window is about to close. Resolves to true if nothing would be lost.
@@ -432,7 +456,7 @@ function App() {
     confirmLabel: 'Keep mine',
     onConfirm: keepMine,
   }));
-  const keepMine = () => { setConfirm(null); triggerSave('Saved', { force: true }); };
+  const keepMine = () => { setConfirm(null); triggerSave('Saved', { force: true, now: true }); };
 
   // Change the tree, add rows to the history (oldest first), and save.
   // `change` gets the entries and returns the new ones; the same ones mean no change.
@@ -757,6 +781,7 @@ function App() {
               history: [...d.history.slice(0, d.history.length - current.history.length), ...history] }
           : { ...d, entries: b.entries, history });
         setArchiveData({ entries: a.entries, history: a.history });
+        saveErrorRef.current = null;
         if (!edited) {
           isDirtyRef.current = false;
           setSaveState({ status: 'saved', lastSaved: timestamp });
@@ -860,7 +885,7 @@ function App() {
     loadFromDisk: () => { setConfirm(null); return reload(); },
     forceSave: () => triggerSave('Saved by an agent'),
     typing: () => Date.now() - searchedAtRef.current < 3000,
-    edit, saveAll, show: showItems, playDialog, playQuestion,
+    edit, saveAll, saveOrLater, show: showItems, playDialog, playQuestion,
     renameExpanded,
     loadArchive: readArchive, archive: archiveItems, restore: restoreItems,
     listBackups: () => Storage.listBackups(), restoreBackup,
@@ -903,7 +928,7 @@ function App() {
         storageMode={storageMode}
         searchValue={filters.text}
         onSearch={(v) => { searchedAtRef.current = Date.now(); setFilters({ ...filters, text: v }); }}
-        onForceSave={() => triggerSave('Saved manually')}
+        onForceSave={() => triggerSave('Saved manually', { now: true })}
         onOpenImportExport={() => setImportExportOpen(true)}
         theme={tweaks.theme}
         onSetTheme={(t) => setTweak('theme', t)}
@@ -1059,8 +1084,8 @@ function App() {
           tweaks={tweaks}
           setTweak={setTweak}
           onClose={() => setView('backlog')}
-          onForceSave={() => triggerSave('Force-saved')}
-          onForceBackup={() => triggerSave('Force-backed up')}
+          onForceSave={() => triggerSave('Force-saved', { now: true })}
+          onForceBackup={() => triggerSave('Force-backed up', { now: true })}
           onCompact={compactHistory}
           onRestore={handleRestore}
           onChangeFolder={storageMode === 'desktop' ? handleConnect : null}
@@ -1275,7 +1300,7 @@ function Header({ view, setView, saveState, saveLabel, storageMode, searchValue,
         </button>
         <div className={`save-indicator ${saveState.status}`}>
           <span className={`save-dot ${saveState.status}`}/>
-          {saveLabel}
+          <span className="save-label">{saveLabel}</span>
         </div>
       </div>
     </header>

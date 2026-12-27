@@ -265,14 +265,17 @@ function agentMethods(app) {
     if (!(await app().listBackups()).some(b => b.name === name)) throw agentError('not_found', `no backup ${name}; backups.list has the names`);
   };
 
-  const saved = async () => {
-    const error = await app().saveAll();
+  const saved = async (save = app().saveAll) => {
+    const error = await save();
     if (!error) return;
     if (error.code === 'conflict') {
       throw agentError('busy', 'Not saved yet: backlog.md was changed by another program, and the user has to choose a version');
     }
     throw agentError('internal', `The change is on screen but could not be saved: ${error.message}`);
   };
+
+  // After a change to items. In a quick series the file follows up to 3 s after the answer.
+  const savedSoon = () => saved(app().saveOrLater);
 
   // The list can follow a moment after the filters.
   const settled = async () => { do await tick(); while (!app().settled); };
@@ -317,7 +320,7 @@ function agentMethods(app) {
         : [...items, node],
         [{ itemId: node.id, action: 'item_created', details: node.title }], 'Added by an agent');
       if (visible()) app().show([node.id]);
-      await saved();
+      await savedSoon();
       return answer(node.id);
     },
 
@@ -357,7 +360,7 @@ function agentMethods(app) {
       }
       app().edit(() => next, log, 'Changed by an agent');
       if (visible()) app().show(ids);
-      await saved();
+      await savedSoon();
       return { items: ids.map(answer) };
     },
 
@@ -371,7 +374,7 @@ function agentMethods(app) {
       app().edit(() => next, [{ itemId: moved.id, action: 'item_moved', details: 'moved by an agent' }], 'Moved by an agent');
       app().renameExpanded(ids);
       if (visible()) app().show([moved.id]);
-      await saved();
+      await savedSoon();
       return answer(moved.id);
     },
 
@@ -388,7 +391,7 @@ function agentMethods(app) {
       const items = topmost(entries(), ids);
       app().edit(all => items.reduce((list, it) => removeItem(list, it.id), all),
         items.map(it => ({ itemId: it.id, action: 'item_deleted', details: `final: ${it.status}` })), 'Deleted by an agent');
-      await saved();
+      await savedSoon();
       return { deleted: items.map(it => ({ id: it.id, title: it.title })) };
     },
 
