@@ -329,9 +329,15 @@ describe('desktop app', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3 
       await sleep(1300);
       return app.run(() => [...document.querySelectorAll('.peek')].map(p => [p.querySelector('.peek-hint')?.textContent ?? null, p.querySelector('.peek-title').textContent]));
     };
-    assert.deepEqual(await hover('.tag:nth-child(8)'), [[`#${tags[7]}`, 'Knowledge system']]);
-    assert.deepEqual(await hover(null), [[null, 'Knowledge system']]);
-    assert.deepEqual(await hover('.icon-btn'), []);
+    // Again if it does not come: on a busy computer a real event can get in between.
+    const shows = (css, expected) => until(`popover ${JSON.stringify(expected)}`, async () => {
+      const seen = JSON.stringify(await hover(css));
+      if (seen !== JSON.stringify(expected)) throw new Error(`there is ${seen}`);
+      return true;
+    });
+    await shows('.tag:nth-child(8)', [[`#${tags[7]}`, 'Knowledge system']]);
+    await shows(null, [[null, 'Knowledge system']]);
+    await shows('.icon-btn', []);
     assert.equal(await app.run(() => document.querySelectorAll('.row [title], .row[title]').length), 0, 'no second tooltip from the system');
   });
 

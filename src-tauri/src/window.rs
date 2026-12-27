@@ -14,10 +14,12 @@ pub fn create(app: &App) -> tauri::Result<()> {
         .on_download(|_, _| false);
     #[cfg(feature = "e2e")]
     let window = crate::e2e::private_data(window);
-    #[cfg_attr(not(windows), allow(unused_variables))]
+    #[cfg_attr(target_os = "linux", allow(unused_variables))]
     let window = window.build()?;
     #[cfg(windows)]
     crate::alt_key::ignore(&window)?;
+    #[cfg(target_os = "macos")]
+    crate::awake::keep(&window)?;
     Ok(())
 }
 

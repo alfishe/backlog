@@ -5,6 +5,9 @@ mod agent;
 #[cfg(windows)]
 #[allow(unsafe_code)] // calls the system directly
 mod alt_key;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)] // calls the system directly
+mod awake;
 mod closing;
 mod commands;
 #[cfg(feature = "e2e")]
@@ -59,6 +62,10 @@ fn main() {
     ])
     .on_window_event(closing::on_window_event)
     .setup(|app| {
+        #[cfg(all(feature = "e2e", target_os = "macos"))]
+        if e2e::hidden() {
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory); // not in the Dock
+        }
         #[cfg(not(feature = "e2e"))]
         let settings = app.path().app_config_dir()?.join("settings.json");
         #[cfg(feature = "e2e")]

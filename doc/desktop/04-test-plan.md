@@ -64,7 +64,7 @@ B3 checks that releases do not contain the server.
 ```bash
 (cd web && npm run build:desktop)
 (cd src-tauri && cargo build --features e2e)
-node --test src-tauri/e2e/app.test.js   # E2E_HIDDEN=1 keeps the windows hidden
+node --test src-tauri/e2e/app.test.js   # E2E_HIDDEN=1: no windows, not in the Dock
 ```
 
 | ID | Test |

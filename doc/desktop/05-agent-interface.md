@@ -178,6 +178,10 @@ save. The first call to a window that has been hidden for 90 seconds takes about
 macOS puts its page to sleep. The same can happen during a call, so the app wakes the page every
 half second while an agent waits.
 
+On a busy Mac a hidden app and its page also got so little processor time that one change took
+seconds, and more with every minute. `awake.rs` turns off App Nap for the app and process
+suppression for its page. The computer may still sleep.
+
 Memory: 114,000 `quiet` calls in 8 minutes on Linux with 100 items stayed flat (294 to 298 MB). With
 10,000 items and an agent (M5), 90 minutes on Linux (723 cycles) went from 755 to 589 MB, and 30 minutes
 on a Mac from 259 to 252 MB. On Linux, garbage collection moves memory between 0.6 and 2.1 GB, so
