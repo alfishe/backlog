@@ -46,6 +46,11 @@ pub fn save(folder: State<Folder>, content: String, expected: String) -> Result<
 }
 
 #[tauri::command(async)]
+pub fn save_view(folder: State<Folder>, content: String) -> Result<()> {
+    folder.store()?.save_view(&content)
+}
+
+#[tauri::command(async)]
 pub fn move_items(
     folder: State<Folder>, direction: Move, backlog: String, archive: String,
     expected_backlog: String, expected_archive: String,

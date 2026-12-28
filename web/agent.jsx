@@ -1,7 +1,7 @@
 // What agents can do in the desktop app: the methods of src-tauri/agent/methods.json.
 // The change to the data is the same in both modes. "visible" only plays it on screen first.
 
-const MAX_LEVELS = 4;
+const MAX_LEVELS = 10;
 // Time to look. Nobody does while the window is hidden. The page's own timers can stand still
 // for half a minute when the system thinks nobody looks, so the app does the waiting.
 const pause = (ms) => document.hidden ? tick() : Storage.backend.pause(ms);
@@ -134,6 +134,14 @@ function placeItem(entries, id, { parent, before, after }) {
   return { entries: parentId ? editItem(rest, parentId, p => ({ ...p, children: list })) : list, moved, ids };
 }
 
+// Where an item dropped on another one goes. `zone`: before, inside or after the target.
+// The space below an open item is where its first sub-item is.
+function dropPlace(target, zone, open) {
+  const first = open && target.children?.[0];
+  if (zone === 'after' && first) return { before: first.id };
+  return zone === 'inside' ? { parent: target.id } : { [zone]: target.id };
+}
+
 const notFound = (id) => agentError('not_found', `no item ${id}; IDs change when an item is renamed or moved, look it up with items.find`);
 
 // Selected items that are not below another selected one: those go along anyway.
@@ -257,14 +265,17 @@ function agentMethods(app) {
     if (!(await app().listBackups()).some(b => b.name === name)) throw agentError('not_found', `no backup ${name}; backups.list has the names`);
   };
 
-  const saved = async () => {
-    const error = await app().saveAll();
+  const saved = async (save = app().saveAll) => {
+    const error = await save();
     if (!error) return;
     if (error.code === 'conflict') {
       throw agentError('busy', 'Not saved yet: backlog.md was changed by another program, and the user has to choose a version');
     }
     throw agentError('internal', `The change is on screen but could not be saved: ${error.message}`);
   };
+
+  // After a change to items. In a quick series the file follows up to 3 s after the answer.
+  const savedSoon = () => saved(app().saveOrLater);
 
   // The list can follow a moment after the filters.
   const settled = async () => { do await tick(); while (!app().settled); };
@@ -309,7 +320,7 @@ function agentMethods(app) {
         : [...items, node],
         [{ itemId: node.id, action: 'item_created', details: node.title }], 'Added by an agent');
       if (visible()) app().show([node.id]);
-      await saved();
+      await savedSoon();
       return answer(node.id);
     },
 
@@ -349,7 +360,7 @@ function agentMethods(app) {
       }
       app().edit(() => next, log, 'Changed by an agent');
       if (visible()) app().show(ids);
-      await saved();
+      await savedSoon();
       return { items: ids.map(answer) };
     },
 
@@ -363,7 +374,7 @@ function agentMethods(app) {
       app().edit(() => next, [{ itemId: moved.id, action: 'item_moved', details: 'moved by an agent' }], 'Moved by an agent');
       app().renameExpanded(ids);
       if (visible()) app().show([moved.id]);
-      await saved();
+      await savedSoon();
       return answer(moved.id);
     },
 
@@ -380,7 +391,7 @@ function agentMethods(app) {
       const items = topmost(entries(), ids);
       app().edit(all => items.reduce((list, it) => removeItem(list, it.id), all),
         items.map(it => ({ itemId: it.id, action: 'item_deleted', details: `final: ${it.status}` })), 'Deleted by an agent');
-      await saved();
+      await savedSoon();
       return { deleted: items.map(it => ({ id: it.id, title: it.title })) };
     },
 
@@ -650,4 +661,4 @@ function AgentCard({ access, setAccess, mode, setMode, showToast }) {
   );
 }
 
-Object.assign(window, { createAgent, agentMethods, AgentCard, NO_FILTERS, MAX_LEVELS, changedItem, newItem, placeItem, findItems });
+Object.assign(window, { createAgent, agentMethods, AgentCard, NO_FILTERS, MAX_LEVELS, changedItem, newItem, placeItem, dropPlace, findItems });

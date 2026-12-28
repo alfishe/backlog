@@ -73,12 +73,12 @@ async function measure() {
   const saved = () => $('.save-indicator').classList.contains('saved');
   for (const status of ['Blocked', 'Open', 'Done']) {
     const button = () => $('.row .status-btn');
-    if (button().title.startsWith(status)) continue;
+    if (button().ariaLabel.startsWith(status)) continue;
     button().click();
     await tick();
     const choice = [...document.querySelectorAll('.status-pop-item')].find(b => b.innerText.trim() === status);
-    result.edit[status] = await time(() => choice.click(), () => button().title.startsWith(status));
-    // Losing the focus saves at once, without the 600 ms delay.
+    result.edit[status] = await time(() => choice.click(), () => button().ariaLabel.startsWith(status));
+    // Losing the focus saves at once, without the delay.
     result.save[status] = await time(() => window.dispatchEvent(new Event('blur')), saved);
     await wait(50);
   }

@@ -16,16 +16,17 @@ A simplistic, single-user, locally-hosted web UI for tracking personal projects,
 ## 3. Data Model & Hierarchy
 
 ### 3.1 Nesting Levels
-The backlog supports **up to 4 levels** of nesting:
+The backlog supports **up to 10 levels** of nesting, for example:
 
 ```
-Level 1 — Area / Theme (optional)
+Level 1 — Group / Theme (optional)
 Level 2 — Project
-Level 3 — Task
-Level 4 — Sub-task
+Level 3 — Area of work
+Level 4 — Task
+Level 5 — Sub-task
 ```
 
-*One-off tasks* may sit at Level 2 (as a standalone item with no children) or Level 3.
+*One-off tasks* may sit at any level.
 
 ### 3.2 Markdown File Format (Normative)
 The master file is divided into **three sections**:
@@ -92,6 +93,7 @@ Each item has a **status** drawn from the following set:
 ### 4.2 Priorities & Ordering (REQ-F-002)
 - Each item carries a **priority** label: `P0` (burning), `P1`, `P2`, or `P3`.
 - Within the **same priority**, items are ordered manually via **drag-and-drop**.
+- Dropping an item on the middle of another one moves it **inside**; on the edge, next to it. This works across parents.
 - The UI renders items in priority-descending, then manual-order order.
 - `P0` items are visually highlighted (e.g., fire emoji 🔥 or a distinct border) to mark "hot / burning" status.
 
@@ -127,7 +129,7 @@ The UI must provide filters for:
 - Search finds their text.
 
 ### 4.6 Mutations & Save (REQ-F-006)
-- Every create, update, delete, reorder, or status change triggers a **full re-save** of the master Markdown file.
+- Every create, update, delete, reorder, or status change triggers a **full re-save** of the master Markdown file. Quick changes one after another share a save: at most one every 3 seconds.
 - The save is **atomic**: write to a temp file, verify the integrity marker, then rename over the original.
 - On save failure, the UI shows a non-dismissible banner and keeps the in-memory state intact so the user can retry or export.
 

@@ -50,6 +50,8 @@ impl Error {
 pub enum Doc {
     Backlog,
     Archive,
+    /// How the backlog is shown: collapsed rows and sorting. Not data, so it has no backups.
+    View,
 }
 
 impl Doc {
@@ -57,6 +59,7 @@ impl Doc {
         match self {
             Doc::Backlog => "backlog.md",
             Doc::Archive => "archive.md",
+            Doc::View => "view.json",
         }
     }
 }
@@ -155,6 +158,12 @@ impl Store {
         let mut seen = self.lock();
         self.check(Doc::Backlog, expected, &mut seen)?;
         self.write_backlog(content, &mut seen)
+    }
+
+    /// Replace view.json. The page has merged it with what the file held a moment before.
+    pub fn save_view(&self, content: &str) -> Result<()> {
+        let _order = self.lock();
+        self.replace(Doc::View, content, || {})
     }
 
     /// Move items between the two files. The destination is written first: a crash in

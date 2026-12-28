@@ -58,6 +58,7 @@ class App {
     log(`${id}: ${t.name}`);
     t.after(async () => {
       log(`${id}: test ends`);
+      clearInterval(this.alarm);
       if (this.process?.exitCode === null) {
         this.process.kill('SIGKILL');
         await this.hasExited();
@@ -93,6 +94,9 @@ class App {
     await this.command('POST', '/timeouts', { script: 3000 });
     await until('the page is ready', () => this.run(() => !!document.querySelector('.content-title')));
     await this.command('POST', '/timeouts', { script: SCRIPT_TIME });
+    // Systems put the page of a hidden window to sleep, with its timers. A call wakes it up.
+    clearInterval(this.alarm);
+    if (process.env.E2E_HIDDEN && this.wake !== false) this.alarm = setInterval(() => this.run(() => 0).catch(() => {}), 500).unref();
     log(`${this.id}: started`);
     return this;
   }
@@ -164,6 +168,17 @@ class App {
     await this.type('[role=dialog] input', title);
     await meanwhile();
     await this.click('Create item');
+  }
+
+  // Let the page believe that its window is hidden or visible. When hidden, it does not pause
+  // for the person, and every change of an agent is in the file when the answer arrives.
+  hide(value) { return this.run(value => { Object.defineProperty(document, 'hidden', { value, configurable: true }); }, value); }
+
+  // Have all changes written now, like when the window loses the focus, and wait for that.
+  async saved() {
+    await this.run(() => { window.dispatchEvent(new Event('blur')); });
+    // Not from the screen: that can follow a moment after the change.
+    await until('all is saved', async () => !(await this.agent('app.info')).unsaved_changes);
   }
 
   // Same as the window's close button.

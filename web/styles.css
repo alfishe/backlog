@@ -184,7 +184,9 @@ input { font: inherit; color: inherit; }
 .header-btn:hover { background: var(--bg-2); color: var(--ink); }
 
 .save-indicator { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink-3); font-family: var(--font-mono); }
-.save-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+/* Room for the longest text, so that nothing next to it moves with every save. */
+.save-label { min-width: 18ch; white-space: nowrap; }
+.save-dot { flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
 .save-dot.saving { background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
 .save-dot.error { background: var(--danger); }
 @keyframes pulse { 50% { opacity: 0.4; } }
@@ -453,14 +455,17 @@ input { font: inherit; color: inherit; }
 .row:hover { background: oklch(0.985 0.005 80 / 0.7); }
 .row.dimmed { opacity: 0.45; }
 .row.marked { box-shadow: inset 0 0 0 2px var(--accent); }
-.row.drop-target { box-shadow: inset 0 2px 0 var(--accent); background: var(--accent-soft); }
+.row.drop-before { box-shadow: inset 0 2px 0 var(--accent); }
+.row.drop-after  { box-shadow: inset 0 -2px 0 var(--accent); }
+.row.drop-inside { box-shadow: inset 0 0 0 2px var(--accent); background: var(--accent-soft); }
 
 .row.p0 { background: linear-gradient(90deg, var(--accent-soft) 0%, transparent 60%); }
 .row.p0::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--accent); }
 
 .level-0 .title { font-weight: 600; font-size: 14.5px; }
 .level-1 .title { font-weight: 500; }
-.level-2 .title, .level-3 .title { color: var(--ink-2); }
+.level-2 .title, .level-3 .title, .level-4 .title, .level-5 .title,
+.level-6 .title, .level-7 .title, .level-8 .title, .level-9 .title { color: var(--ink-2); }
 
 .row-rail { align-self: stretch; flex-shrink: 0; }
 
@@ -595,6 +600,11 @@ input { font: inherit; color: inherit; }
 
 .tags { display: inline-flex; gap: 4px; flex-shrink: 0; }
 .tag { font-family: var(--font-mono); font-size: 10.5px; color: var(--ink-2); padding: 1px 6px; border-radius: 99px; border: 1px solid var(--rule); background: var(--paper); }
+/* In a row the title comes first: tags and reason start at no width and grow into the room
+   that is left. With flex-shrink the title would lose a part of a pixel, and so get an ellipsis. */
+.row .tags   { flex: 10000 1 0; min-width: 0; max-width: max-content; overflow: hidden; }
+.row .reason { flex: 10000 1 0; min-width: 0; }
+.row .tag  { flex-shrink: 0; }
 
 .reason { font-style: italic; font-size: 12px; color: var(--status-blocked); flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }
 
@@ -1440,6 +1450,7 @@ input { font: inherit; color: inherit; }
 @keyframes peek-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
 .peek-above { animation-name: peek-in-above; }
 @keyframes peek-in-above { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: none; } }
+.peek-hint { margin-bottom: 9px; padding-bottom: 8px; border-bottom: 1px solid var(--rule); color: var(--ink-2); overflow-wrap: anywhere; }
 .peek-head { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 8px; }
 .peek-head .pri { flex-shrink: 0; margin-top: 1px; }
 .peek-title { font-weight: 600; font-size: 14px; line-height: 1.35; letter-spacing: -0.01em; overflow-wrap: anywhere; }

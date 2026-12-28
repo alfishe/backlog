@@ -6,7 +6,7 @@ const path = require('path');
 const { loadApp, item, plain, random, web } = require('./load');
 
 const app = loadApp({ document: { hidden: true } });
-const { Parser, changedItem, newItem, placeItem, findItems, findItem, assignIds, walkTree } = app;
+const { Parser, changedItem, newItem, placeItem, dropPlace, findItems, findItem, assignIds, walkTree } = app;
 const tree = (...entries) => { assignIds(entries); return entries; };
 const fails = (fn, message) => assert.throws(fn, e => e.code === 'invalid_argument' && message.test(e.message));
 
@@ -31,7 +31,7 @@ test('A3: new items are checked and get what the dialog would give them', () => 
   fails(make({ tags: ['two words'] }), /one word/);
   fails(make({ children: [{ title: 'b', stauts: 'done' }] }), /unknown field stauts/);
   fails(make({ children: [{}] }), /title/);
-  fails(make({ children: [{ title: 'too deep' }] }, 4), /4 levels/);
+  fails(make({ children: [{ title: 'too deep' }] }, 10), /10 levels/);
 });
 
 test('A3: status, progress and reason belong together', () => {
@@ -66,9 +66,28 @@ test('A3: moving keeps everything and refuses what is impossible', () => {
   fails(place(a.id, {}), /parent, before or after/);
   fails(place(a.id, { before: b.id, after: c.id }), /not both/);
   fails(place(a.id, { before: b.id, parent: c.id }), /below that parent/);
-  const deep = tree(item('1', { children: [item('2', { children: [item('3')] })] }), item('x', { children: [item('y')] }));
-  fails(() => placeItem(deep, deep[1].id, { parent: deep[0].children[0].children[0].id }), /4 levels/);
+  const chain = (n) => item(`level ${n}`, { children: n < 9 ? [chain(n + 1)] : [] });
+  const deep = tree(chain(1), item('x', { children: [item('y')] }), item('z'));
+  let ninth = deep[0];
+  while (ninth.children.length) ninth = ninth.children[0];
+  fails(() => placeItem(deep, deep[1].id, { parent: ninth.id }), /10 levels/);
+  assert.equal(placeItem(deep, deep[2].id, { parent: ninth.id }).moved.level, 10);
   assert.throws(place(a.id, { parent: 'nope' }), { code: 'not_found' });
+});
+
+test('A3: a dropped item goes next to the row, into it, or first below an open one', () => {
+  const entries = tree(item('A', { children: [item('a1'), item('a2')] }), item('B'));
+  const [a, b] = entries;
+  const drop = (id, target, zone, open) => {
+    const names = list => list.map(it => it.title + (it.children.length ? `(${names(it.children)})` : '')).join(' ');
+    return names(placeItem(entries, id, dropPlace(target, zone, open)).entries);
+  };
+  assert.equal(drop(b.id, a, 'before', true), 'B A(a1 a2)');
+  assert.equal(drop(b.id, a, 'inside', true), 'A(a1 a2 B)');
+  assert.equal(drop(b.id, a, 'after', true), 'A(B a1 a2)');
+  assert.equal(drop(a.id, b, 'after', false), 'B A(a1 a2)');
+  assert.equal(drop(a.children[0].id, b, 'before', false), 'A(a2) a1 B');
+  assert.equal(drop(a.children[0].id, b, 'inside', false), 'A(a2) B(a1)');
 });
 
 test('A3: random moves lose nothing, keep IDs unique, and are the same after loading the file', async () => {

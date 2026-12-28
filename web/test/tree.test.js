@@ -6,7 +6,7 @@ const { loadApp, item, plain, random } = require('./load');
 const { generate } = require('./generate');
 
 const { Parser, assignIds, walkTree, findItem, isOverdue, daysBetween, parseDate, PRIORITIES,
-  editItem, removeItem, moveItem, moveBefore, matchItems, flattenRows, openedItem } = loadApp();
+  editItem, removeItem, moveItem, shortTag, matchItems, flattenRows, openedItem } = loadApp();
 
 const old = {
   filter(items, f) {
@@ -42,7 +42,7 @@ const old = {
       for (const it of list) {
         const hasChildren = it.children.length > 0;
         const open = !!((expandedMap[it.id] ?? !it.collapsed) || (f.text && it._matches !== true && hasChildren));
-        const same = list.filter(x => x.priority === it.priority), at = same.indexOf(it);
+        const same = list.filter(x => !byPriority || x.priority === it.priority), at = same.indexOf(it);
         rows.push([it.id, depth, open, hasChildren, !!(f.text && it._matches === false), at > 0, at < same.length - 1]);
         if (open && hasChildren) add(it.children, depth + 1);
       }
@@ -57,17 +57,11 @@ const old = {
     }
     return null;
   },
-  move(entries, id, dir) {
+  move(entries, id, dir, byPriority) {
     const list = old.parentList(entries, id), i = list.findIndex(x => x.id === id);
     let j = i + dir;
-    while (j >= 0 && j < list.length && list[j].priority !== list[i].priority) j += dir;
+    while (j >= 0 && j < list.length && byPriority && list[j].priority !== list[i].priority) j += dir;
     if (j >= 0 && j < list.length) [list[i], list[j]] = [list[j], list[i]];
-  },
-  reorder(entries, id, targetId) {
-    const list = old.parentList(entries, id);
-    if (id === targetId || list !== old.parentList(entries, targetId)) return;
-    const [dragged] = list.splice(list.findIndex(x => x.id === id), 1);
-    list.splice(list.findIndex(x => x.id === targetId), 0, dragged);
   },
   remove(entries, id) {
     const list = old.parentList(entries, id);
@@ -112,7 +106,7 @@ test('J8: random edits give the same tree, and never change the previous one', (
     let entries = freeze(backlog(seed));
     for (let step = 0; step < 40; step++) {
       const all = allItems(entries), pick = () => all[Math.floor(next() * all.length)].id;
-      const id = pick(), kind = Math.floor(next() * 5);
+      const id = pick(), kind = Math.floor(next() * 4);
       if (kind === 0) {
         entries = editItem(entries, id, it => ({ ...it, status: 'done' }));
         findItem(reference, id).status = 'done';
@@ -120,17 +114,12 @@ test('J8: random edits give the same tree, and never change the previous one', (
         entries = removeItem(entries, id);
         old.remove(reference, id);
       } else if (kind === 2) {
-        const siblings = old.parentList(reference, id), target = siblings[Math.floor(next() * siblings.length)].id;
-        entries = moveBefore(entries, id, target);
-        old.reorder(reference, id, target);
-      } else if (kind === 3) {
-        const target = pick(); // often in another list
-        entries = moveBefore(entries, id, target);
-        old.reorder(reference, id, target);
+        entries = editItem(entries, id, it => ({ ...it, priority: 'P0' }));
+        findItem(reference, id).priority = 'P0';
       } else {
-        const dir = next() < 0.5 ? -1 : 1;
-        entries = moveItem(entries, id, dir);
-        old.move(reference, id, dir);
+        const dir = next() < 0.5 ? -1 : 1, byPriority = next() < 0.5;
+        entries = moveItem(entries, id, dir, { byPriority });
+        old.move(reference, id, dir, byPriority);
       }
       freeze(entries);
       assert.deepEqual(plain(entries), plain(reference), `seed ${seed}, step ${step}`);
@@ -147,6 +136,27 @@ test('J8: an edit copies only the way to the item', () => {
   assert.equal(after[entries.indexOf(parent)].children[1], parent.children[1]);
   assert.equal(moveItem(entries, 'missing', 1), entries);
   assert.equal(removeItem(entries, 'missing'), entries);
+});
+
+test('E6: the arrows move past any row on screen, and within the priority when sorted by it', () => {
+  const entries = [item('A', { priority: 'P2' }), item('B', { priority: 'P3' }), item('C', { priority: 'P1' }), item('D', { priority: 'P2' })];
+  assignIds(entries);
+  const [a, b, c, d] = entries, order = list => list.map(it => it.title).join('');
+  const arrows = options => plain(flattenRows(entries, options).map(r => [r.item.title, r.canMoveUp, r.canMoveDown]));
+  assert.deepEqual(arrows(), [['A', false, true], ['B', true, true], ['C', true, true], ['D', true, false]]);
+  assert.deepEqual(arrows({ byPriority: true }), [['C', false, false], ['A', false, true], ['D', true, false], ['B', false, false]]);
+  assert.equal(order(moveItem(entries, c.id, -1)), 'ACBD');
+  assert.equal(moveItem(entries, c.id, -1, { byPriority: true }), entries);
+  assert.equal(order(moveItem(entries, d.id, -1, { byPriority: true })), 'DBCA');
+  // B and C are hidden by a filter: one click must still change what is on screen.
+  const matches = new Map([[a, true], [d, true]]);
+  assert.equal(order(moveItem(entries, d.id, -1, { matches })), 'DBCA');
+  assert.equal(moveItem(entries, a.id, -1, { matches }), entries);
+});
+
+test('A tag with a UUID is short in a row, others stay as they are', () => {
+  assert.equal(shortTag('uuid:532da959-ce89-4c35-ab21-c39186c950b0'), 'uuid:532da959');
+  for (const tag of ['agent:kernelhub', 'import-2026-12-24', '532da959-ce89']) assert.equal(shortTag(tag), tag);
 });
 
 test('J1: an item with 200,000 sub-items can be saved', async () => {

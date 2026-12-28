@@ -80,7 +80,9 @@ sequenceDiagram
 | `app.open_link` | Open a web or mail link |
 | `app.info` | Version and commit, folder, sizes, number of items, unsaved changes |
 
-- A change answers only after the file is saved. If saving fails, the answer is that error.
+- A change answers after the file is saved. In a quick series there is one save every 3 s, and the answers
+  do not wait for it; `data.save` does. If saving fails, that error is the answer, or the answer to the next change.
+  While the window is hidden every change is saved before its answer, because timers may sleep there.
 - IDs come from the title and parent. Moving changes them at once, renaming when the file is loaded
   again. Each answer has the current ones, and an unknown ID gets an error that says to search again.
 - **Files:** `data.export`, `data.import` and `app.set_folder` take an absolute path. An existing file
@@ -175,6 +177,10 @@ Measured on an Apple Silicon Mac: `quiet` changes take 35 to 50 ms with 10,000 i
 save. The first call to a window that has been hidden for 90 seconds takes about 4 seconds, because
 macOS puts its page to sleep. The same can happen during a call, so the app wakes the page every
 half second while an agent waits.
+
+On a busy Mac a hidden app and its page also got so little processor time that one change took
+seconds, and more with every minute. `awake.rs` turns off App Nap for the app and process
+suppression for its page. The computer may still sleep.
 
 Memory: 114,000 `quiet` calls in 8 minutes on Linux with 100 items stayed flat (294 to 298 MB). With
 10,000 items and an agent (M5), 90 minutes on Linux (723 cycles) went from 755 to 589 MB, and 30 minutes

@@ -266,6 +266,23 @@ const ApiBackend = {
     return r.json(); // { ok, checksum, saved }
   },
 
+  // undefined: this server is older than view.json
+  async loadView() {
+    const r = await fetch('/api/view');
+    if (r.status === 404) return undefined;
+    if (!r.ok) throw new Error('API view load failed: ' + r.status);
+    return (await r.json()).content;
+  },
+
+  async saveView(content) {
+    const r = await fetch('/api/view', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content }),
+    });
+    if (!r.ok) throw new Error('API view save failed: ' + r.status);
+  },
+
   async listBackups() {
     try {
       const r = await fetch('/api/backups');
@@ -434,6 +451,9 @@ const DirectBackend = {
     return { ok: true };
   },
 
+  loadView()        { return this._readFile('view.json'); },
+  saveView(content) { return this._writeFile('view.json', content); },
+
   async listBackups() {
     try {
       const dir     = await this.dirHandle.getDirectoryHandle('backups', { create: true });
@@ -566,6 +586,9 @@ const BrowserStorageBackend = {
       return { ok: false, error: e.message };
     }
   },
+
+  async loadView()  { return (await this._get('view')) ?? null; },
+  saveView(content) { return this._set('view', content); },
 
   async _requestPersistence() {
     if (navigator.storage?.persist) {
@@ -712,6 +735,12 @@ const TauriBackend = {
     return file;
   },
 
+  async loadView() {
+    const file = await this._call('load', { doc: 'view' });
+    return file.exists ? file.content : null;
+  },
+  saveView(content) { return this._call('save_view', { content }); },
+
   changed() {
     return this._call('changed', { rev: this._backlogRev });
   },
@@ -827,6 +856,8 @@ const Storage = {
     return this._exclusive(async () => {
       await open();
       this._seen = this._archiveSeen = null; // nothing from the new folder is loaded yet
+      this._viewSeen = null;
+      this._viewIds.clear();
     });
   },
 
@@ -919,6 +950,55 @@ const Storage = {
     });
   },
 
+  // ---- view.json: collapsed rows and sorting ----
+  // The view as this page and the file last agreed on it. null: the file was not read yet.
+  _viewSeen: null,
+  // Items this page has had. One of them that is gone was deleted; any other unknown ID in the
+  // file can belong to an item that another window has just added.
+  _viewIds: new Set(),
+  // To remember between starts, together with what the page shows: any difference is not saved yet.
+  get viewState() {
+    const view = this._viewSeen;
+    return view && { sort: view.sort, collapsed: [...view.collapsed] };
+  },
+  set viewState(view) {
+    this._viewSeen = SORTS.includes(view?.sort) && Array.isArray(view.collapsed) ? { sort: view.sort, collapsed: new Set(view.collapsed) } : null;
+  },
+
+  // Bring this page and view.json together. Only what changed here is written, on top of what
+  // the file holds now, so two windows do not undo each other's changes.
+  // `current()` answers { sort, collapsed, ids }: IDs as in the file, `ids` being all in the tree.
+  // `apply(change)` gets what others changed, { sort?, expanded: { id: bool } }. It runs before the
+  // next sync, which would otherwise take the old state for a change made here.
+  syncView(current, apply) {
+    return this._exclusive(async () => {
+      if (!this.backend?.loadView) return;
+      const text = await this.backend.loadView();
+      if (text === undefined) return;
+      const file = readView(text);
+      const { sort, collapsed: list, ids } = current();
+      const collapsed = new Set(list.filter(id => ids.has(id) || !this._viewIds.has(id)));
+      for (const id of ids) this._viewIds.add(id);
+      const here = { sort, collapsed };
+      // The first time the file wins. Without one, what this page remembers goes into a new file.
+      const seen = this._viewSeen ?? (text ? here : { sort: DEFAULT_SORT, collapsed: new Set() });
+      const disk = file ? { sort: SORTS.includes(file.sort) ? file.sort : seen.sort, collapsed: collapsedIn(file) } : seen;
+
+      const merged = { sort: sort !== seen.sort ? sort : disk.sort, collapsed: new Set(disk.collapsed) };
+      for (const id of collapsed)      if (!seen.collapsed.has(id)) merged.collapsed.add(id);
+      for (const id of seen.collapsed) if (!collapsed.has(id))      merged.collapsed.delete(id);
+
+      const changed = merged.sort !== disk.sort || !sameSet(merged.collapsed, disk.collapsed);
+      if (changed) await this.backend.saveView(writeView(file, merged));
+      this._viewSeen = merged;
+
+      const expanded = {};
+      for (const id of merged.collapsed) if (!collapsed.has(id))        expanded[id] = false;
+      for (const id of list)             if (!merged.collapsed.has(id)) expanded[id] = true;
+      if (merged.sort !== sort || Object.keys(expanded).length) apply({ ...(merged.sort !== sort && { sort: merged.sort }), expanded });
+    });
+  },
+
   async listBackups()       { return this.backend?.listBackups()     ?? []; },
   async readBackup(name)    { return this.backend.readBackup(name); },
   restoreBackup(name) {
@@ -941,6 +1021,30 @@ const Storage = {
     window.open(url, '_blank', 'noopener');
   },
 };
+
+// ---- view.json ----
+//   { "version": 1, "sort": "priority" | "manual", "collapsed": ["i-...", ...] }
+// It only describes how the backlog is shown: losing it loses no data. All else in it is kept.
+const SORTS = ['priority', 'manual'], DEFAULT_SORT = 'priority';
+
+// The object in the file, or null if there is none or it cannot be understood.
+function readView(text) {
+  try {
+    const view = JSON.parse((text || '').replace(/^\uFEFF/, ''));
+    return view && typeof view === 'object' && !Array.isArray(view) ? view : null;
+  } catch { return null; }
+}
+
+function collapsedIn(file) {
+  return new Set(Array.isArray(file.collapsed) ? file.collapsed.filter(id => typeof id === 'string') : []);
+}
+
+// Sorted, one ID per line: a synced or versioned folder then shows small differences.
+function writeView(file, { sort, collapsed }) {
+  return JSON.stringify({ version: 1, ...file, sort, collapsed: [...collapsed].sort() }, null, 2) + '\n';
+}
+
+const sameSet = (a, b) => a.size === b.size && [...a].every(x => b.has(x));
 
 // Compare file text, ignoring line endings and the time in the integrity marker.
 function sameContent(a, b) {
@@ -994,10 +1098,12 @@ const SyncPoller = {
   _timer:   null,
   _onChange: null,
   _isDirty:  null,
+  _onTick:   null,
 
-  // onChange(parsed) returns true once the new data is in use.
-  start({ onChange, isDirty }) {
+  // onChange(parsed) returns true once the new data is in use. onTick runs after every check.
+  start({ onChange, isDirty, onTick = null }) {
     this.stop();
+    this._onTick   = onTick;
     this._onChange = onChange;
     this._isDirty  = isDirty;
     this._timer = setInterval(() => this._tick(), 5000);
@@ -1008,6 +1114,11 @@ const SyncPoller = {
   },
 
   async _tick() {
+    await this._check();
+    await this._onTick?.();
+  },
+
+  async _check() {
     // With unsaved edits there is nothing to reload: the save itself finds the conflict.
     if (this._isDirty()) return;
     try {

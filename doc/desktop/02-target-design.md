@@ -187,7 +187,7 @@ sequenceDiagram
 
 The Quit menu item is our own, so Cmd+Q takes this path. Quitting from the Dock,
 logging out and shutting down can bypass it (T6). To limit the loss, the app also
-saves when its window loses focus. The worst case is then the last 600 ms of edits.
+saves when its window loses focus. The worst case is then the last 3 s of edits.
 If saving fails, the user can fix the cause and close again, or close without saving.
 
 ## 8. Security

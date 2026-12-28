@@ -1,5 +1,6 @@
 """Tests for the backup handling in server.py. Run: python3 -m unittest discover -s server"""
 
+import json
 import tempfile
 import threading
 import unittest
@@ -73,6 +74,33 @@ class Backups(unittest.TestCase):
         for bad in ("../secret.txt", "../../etc/passwd", "/etc/passwd", "backlog_../../secret.txt"):
             self.assertEqual(get(bad)[0], 404, bad)
             self.assertFalse(server.restore_backup(bad)["ok"], bad)
+
+    def test_view(self):
+        httpd = HTTPServer(("127.0.0.1", 0), server.Handler)
+        self.addCleanup(httpd.server_close)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.shutdown)
+
+        def call(method, body=None):
+            connection = HTTPConnection("127.0.0.1", httpd.server_port)
+            connection.request(method, "/api/view", body and json.dumps(body))
+            response = connection.getresponse()
+            answer = json.loads(response.read())
+            connection.close()
+            return response.status, answer
+
+        file = server.CONFIG.dir / "view.json"
+        self.assertEqual(call("GET"), (200, {"content": None}))
+        text = '{"collapsed": ["i-1"], "new": "поле"}\n'
+        self.assertEqual(call("POST", {"content": text})[0], 200)
+        self.assertEqual(file.read_bytes(), text.encode())
+        self.assertEqual(call("GET"), (200, {"content": text}))
+        for bad in ("", "[]", '{"cut', None, 5):
+            self.assertEqual(call("POST", {"content": bad})[0], 400, bad)
+        self.assertEqual(file.read_bytes(), text.encode())
+        file.write_bytes(b"\xff\xfe")
+        self.assertEqual(call("GET"), (200, {"content": ""}))
+        self.assertEqual([p.name for p in server.CONFIG.dir.iterdir() if p.is_file()], ["view.json"])
 
 
 if __name__ == "__main__":

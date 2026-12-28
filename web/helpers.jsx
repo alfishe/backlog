@@ -111,24 +111,19 @@ function replaceAt(list, i, value) {
 const editItem   = (items, id, change) => editList(items, id, (list, i) => replaceAt(list, i, change(list[i])));
 const removeItem = (items, id) => editList(items, id, (list, i) => list.filter((_, k) => k !== i));
 
-// Swap with the nearest sibling of the same priority. dir: -1 up, +1 down.
-function moveItem(items, id, dir) {
+// Swap with the nearest sibling on screen. dir: -1 up, +1 down. In a list sorted by priority
+// that is one of the same priority. matches: the items a filter shows, null means all.
+function moveItem(items, id, dir, { byPriority = false, matches = null } = {}) {
   return editList(items, id, (list, i) => {
+    const skip = it => (byPriority && it.priority !== list[i].priority) || (matches && !matches.has(it));
     let j = i + dir;
-    while (list[j] && list[j].priority !== list[i].priority) j += dir;
+    while (list[j] && skip(list[j])) j += dir;
     return list[j] ? replaceAt(replaceAt(list, i, list[j]), j, list[i]) : list;
   });
 }
 
-// Put an item before a sibling. Nothing changes if they are in different lists.
-function moveBefore(items, id, targetId) {
-  return editList(items, id, (list, i) => {
-    if (id === targetId || !list.some(it => it.id === targetId)) return list;
-    const rest = list.filter((_, k) => k !== i);
-    rest.splice(rest.findIndex(it => it.id === targetId), 0, list[i]);
-    return rest;
-  });
-}
+// A tag as a row shows it: of a UUID only the first part, there is no room for more.
+const shortTag = tag => tag.replace(/([0-9a-f]{8})(-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi, '$1');
 
 // ---- notes: [{ at, text }], oldest first ----
 
@@ -225,11 +220,12 @@ function flattenRows(entries, { matches = null, byPriority = false, topOnly = fa
   (function add(list, depth) {
     if (byPriority) list = sortByPriority(list);
     if (matches) list = list.filter(it => matches.has(it));
-    const total = {}, before = {}; // siblings per priority: items move only among those
-    for (const it of list) total[it.priority] = (total[it.priority] || 0) + 1;
+    const total = {}, before = {}; // siblings an item can change places with, see moveItem
+    const group = it => byPriority ? it.priority : 'all';
+    for (const it of list) total[group(it)] = (total[group(it)] || 0) + 1;
     for (const item of list) {
-      const n = before[item.priority] || 0;
-      before[item.priority] = n + 1;
+      const n = before[group(item)] || 0;
+      before[group(item)] = n + 1;
       const kids = topOnly ? [] : item.children || [];
       const hasChildren = matches ? kids.some(it => matches.has(it)) : kids.length > 0;
       const match = matches ? matches.get(item) : true;
@@ -237,7 +233,7 @@ function flattenRows(entries, { matches = null, byPriority = false, topOnly = fa
       const expanded = (expandedMap[item.id] ?? (open || !item.collapsed)) || (searching && !match && hasChildren);
       rows.push({
         item, depth, level: level + depth, expanded, hasChildren, dimmed: searching && !match,
-        canMoveUp: n > 0, canMoveDown: n < total[item.priority] - 1,
+        canMoveUp: n > 0, canMoveDown: n < total[group(item)] - 1,
       });
       if (expanded && hasChildren) add(kids, depth + 1);
     }
@@ -468,7 +464,7 @@ function cycleProgress(p) {
 
 // 4-segment gauge (visual representation of 0/25/50/75/100).
 // 0 = empty, 100 = all 4 filled.
-function ProgressGauge({ value, onClick, interactive = false, size = "sm" }) {
+function ProgressGauge({ value, onClick, interactive = false, size = "sm", inRow = false }) {
   const v = snapProgress(value);
   const filled = v / 25; // 0..4
   const segs = [0, 1, 2, 3].map(i => i < filled);
@@ -478,7 +474,7 @@ function ProgressGauge({ value, onClick, interactive = false, size = "sm" }) {
       onClick={onClick}
       role={interactive ? "button" : undefined}
       tabIndex={interactive ? 0 : undefined}
-      title={`${v}% complete${interactive ? " — click to change" : ""}`}
+      {...{ [inRow ? 'data-hint' : 'title']: `${v}% complete${interactive ? " — click to change" : ""}` }}
       aria-label={`Progress ${v} percent`}
     >
       {segs.map((on, i) => (
@@ -790,6 +786,23 @@ function assignIds(items, parentId = '') {
   }
 }
 
+// The IDs the items will have once the file is read again, by their IDs now. They differ after
+// an item was renamed or moved: IDs come from the titles.
+function idsInFile(entries) {
+  const ids = new Map();
+  (function add(items, parentId) {
+    const seen = new Map();
+    for (const it of items) {
+      const n = seen.get(it.title) || 0;
+      seen.set(it.title, n + 1);
+      const id = itemId(parentId, it.title, n);
+      ids.set(it.id, id);
+      if (it.children?.length) add(it.children, id);
+    }
+  })(entries, '');
+  return ids;
+}
+
 // ID for an item about to be added to siblings; never one already in use there.
 function newItemId(siblings, title, parentId = '') {
   const used = new Set(siblings.map(it => it.id));
@@ -868,9 +881,9 @@ Object.assign(window, {
   STATUSES, STATUS_BY_KEY, STATUS_ORDER, PRIORITIES,
   parseDate, daysBetween, isOverdue, dueRelative, fmtTimestamp, fmtBytes, fmtRelative, fmtShortDate,
   walkTree, findItem, allTags, countAll, countByStatus,
-  editItem, removeItem, moveItem, moveBefore, withNote, searchText, matchItems, parentsOf, openedItem, flattenRows,
+  editItem, removeItem, moveItem, shortTag, withNote, searchText, matchItems, parentsOf, openedItem, flattenRows,
   Icon, StatusIcon, ColorStatusIcon, STATUS_COLORS, STATUS_EMOJI, StatusStyleContext,
   PROGRESS_STEPS, snapProgress, progressFor, shouldShowProgress, cycleProgress, ProgressGauge,
   MarkdownUtils, ClipboardUtils, externalUrl,
-  assignIds, newItemId, planArchive, planRestore, insertAtPath
+  assignIds, idsInFile, newItemId, planArchive, planRestore, insertAtPath
 });

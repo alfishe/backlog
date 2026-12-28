@@ -13,25 +13,26 @@ const titles = text => [...text.matchAll(/^\s*- \[.\] \[P\d\] (.+?)(?: \*\(.*)?$
 const withoutTimes = text => text.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, 'T').replace(/<!-- saved.*-->/, '');
 const id = async (app, query) => (await app.agent('items.find', { query })).items[0]?.id;
 
-// The same work in both modes. Every change must be in the file when the answer arrives.
+// The same work in both modes. Every change must get into the file.
 async function work(app) {
-  const check = (text) => assert.ok(app.read().includes(text), `the file has "${text}"`);
+  const check = async (text) => { await app.saved(); assert.ok(app.read().includes(text), `the file has "${text}"`); };
   const { id: project } = await app.agent('items.add', { title: 'Проект', children: [{ title: 'Step 1' }, { title: 'Step 2', tags: ['ui'] }] });
-  check('Step 2');
+  await check('Step 2');
   const bug = await app.agent('items.add', { title: 'Bug', parent: project, body: 'See **log**\n\n- one\n- two', priority: 'P0', due: '2030-01-31', tags: ['ui', 'urgent'] });
   assert.deepEqual(bug.path, ['Проект']);
-  check('due: 2030-01-31');
+  await check('due: 2030-01-31');
   const { items: [edited] } = await app.agent('items.edit', { ids: [bug.id], title: 'Big bug', status: 'blocked', reason: 'no access', remove_tags: ['ui'], progress: 50 });
   assert.deepEqual(edited.tags, ['urgent']);
-  check('reason: no access');
+  await check('reason: no access');
   await app.agent('items.edit', { ids: [await id(app, 'Step 1'), await id(app, 'Step 2')], status: 'done' });
-  check('[x] [P2] Step 1');
+  await check('[x] [P2] Step 1');
   const moved = await app.agent('items.move', { id: await id(app, 'Step 2'), before: await id(app, 'Step 1') });
   assert.equal(moved.title, 'Step 2');
   const top = await app.agent('items.move', { id: edited.id, parent: '' });
   assert.equal(top.path, undefined);
   assert.equal((await app.agent('items.get', { id: top.id })).body, 'See **log**\n\n- one\n- two');
   await app.agent('items.delete', { ids: [await id(app, 'Old two')] });
+  await app.saved();
   assert.ok(!app.read().includes('Old two *') && titles(app.read()).indexOf('Old two') < 0);
   const { archived } = await app.agent('archive.add', { ids: [project] });
   assert.deepEqual(titles(app.read('archive.md')), ['Проект', 'Step 2', 'Step 1']);
@@ -81,6 +82,7 @@ describe('agent access', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3
       await app.agent('items.edit', { ids: [ids[0]], remove_notes: [notes[0].at] });
       assert.deepEqual((await app.agent('items.get', { id: ids[0] })).notes, [notes[1]]);
       await assert.rejects(app.agent('items.edit', { ids, add_note: ' ' }), { code: 'invalid_argument' });
+      await app.saved();
       const file = (await Parser.parse(app.read())).entries;
       const texts = [];
       walkTree(file, it => texts.push(...it.notes.map(n => n.text)));
@@ -110,7 +112,9 @@ describe('agent access', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3
   });
 
   test('A5: an agent does not wait for a window that nobody sees', async t => {
-    const app = await new App(t, 'agent-idle', await backlog(item('One'))).start();
+    const app = new App(t, 'agent-idle', await backlog(item('One')));
+    app.wake = false; // let it sleep
+    await app.start();
     if (!await app.run(() => document.hidden)) return t.skip('the window is visible');
     const one = await id(app, 'One');
     await sleep(Number(process.env.E2E_IDLE) || 5000); // systems put such pages to sleep
@@ -122,7 +126,7 @@ describe('agent access', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3
 
   test('A5: a page that the system puts to sleep during a call wakes up again', async t => {
     const app = await new App(t, 'agent-nap', await backlog(item('One'))).start();
-    await app.run(() => { Object.defineProperty(document, 'hidden', { value: false }); }); // so it pauses
+    await app.hide(false); // so it pauses
     const start = Date.now();
     await app.agent('items.edit', { ids: [await id(app, 'One')], title: 'Two', body: 'x', priority: 'P0', status: 'blocked', reason: 'r', tags: ['a'], due: '2030-01-01' });
     assert.ok(Date.now() - start < 15000, String(Date.now() - start));
@@ -158,6 +162,7 @@ describe('agent access', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3
         app.shortcut('n').then(() => app.shortcut('Escape')),
       ]);
       await app.run(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); }); // the person's dialog
+      await app.saved();
       const inFile = (await Parser.parse(app.read())).entries;
       const list = [];
       walkTree(inFile, it => list.push(`${it.title} ${it.status}`));
@@ -184,6 +189,7 @@ describe('agent access', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3
     await app.type('[role=dialog] input', ' mine');
     await app.click('Save changes');
     await until('saved', () => app.read().includes('Child mine'));
+    await app.saved();
     assert.ok(app.read().includes('[x] [P1] Two'));
 
     // Typing in the search field.
@@ -192,7 +198,7 @@ describe('agent access', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3
     await app.agent('view.set', { sort: 'manual' });
 
     // Escape stops an agent. In a hidden test window there would be no time for it.
-    await app.run(() => { Object.defineProperty(document, 'hidden', { value: false }); });
+    await app.hide(false);
     await app.agent('view.set', { mode: 'visible' });
     const call = app.agent('items.edit', { ids: [two], title: 'Three', body: 'x', status: 'open', priority: 'P0', tags: ['a'], due: '2030-01-01' });
     const stopped = busy(call, /closed the dialog/);
@@ -212,9 +218,44 @@ describe('agent access', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3
     await app.click('Load from disk');
     await app.shows('Theirs');
     await app.agent('items.add', { title: 'Next' });
+    await app.saved();
     fs.rmSync(app.file());
     fs.mkdirSync(app.file());
-    await assert.rejects(app.agent('items.add', { title: 'Lost?' }), e => e.code === 'internal' && /could not be saved/.test(e.message));
+    // In a quick series the save, and so its error, can come after the answer. Then the next change gets it.
+    const failed = e => e.code === 'internal' && /could not be saved/.test(e.message);
+    await app.agent('items.add', { title: 'Lost?' }).catch(e => assert.ok(failed(e), e.message));
+    await until('the save fails', () => app.run(() => !!document.querySelector('.save-dot.error')));
+    await assert.rejects(app.agent('items.add', { title: 'Lost, too?' }), failed);
+  });
+
+  test('A5: a quick series shares a few saves, and nothing in the header moves', async t => {
+    const app = await new App(t, 'agent-series', await backlog(item('Old'))).start();
+    await app.hide(false); // see saveOrLater
+    await app.agent('view.set', { mode: 'quiet' });
+    await app.run(() => {
+      window.places = {}; window.saves = 0;
+      const save = Storage.save;
+      Storage.save = function (...args) { window.saves++; return save.apply(this, args); };
+      const look = () => {
+        for (const css of ['.search-wrap', '.header-btn', '.header-btn + .header-btn', '.save-dot', '.content-title', '.tree', '.status-bar']) {
+          const { x, y } = document.querySelector(css).getBoundingClientRect();
+          (window.places[css] ??= {})[`${x},${y}`] = document.querySelector('.save-label').textContent;
+        }
+      };
+      look();
+      new MutationObserver(look).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+    });
+    const start = Date.now();
+    let n = 0;
+    while (Date.now() - start < 7000) { await app.agent('items.add', { title: `S${n++}` }); await sleep(50); }
+    await until('the timer saves the rest', () => titles(app.read()).length === n + 1);
+    const { places, saves } = await app.run(() => ({ places: window.places, saves: window.saves }));
+    assert.ok(saves >= 3 && saves <= 5, `${saves} saves for ${n} changes`);
+    for (const [css, seen] of Object.entries(places)) assert.equal(Object.keys(seen).length, 1, `${css} moved: ${JSON.stringify(seen)}`);
+    // data.save waits for the file.
+    await app.agent('items.add', { title: 'Last' });
+    await app.agent('data.save');
+    assert.ok(titles(app.read()).includes('Last'));
   });
 
   test('A3: mistakes are explained, and many calls at once are fine', async t => {
@@ -227,6 +268,7 @@ describe('agent access', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3
     await rejects('items.ad', {}, 'not_found', /items\.add/);
     await rejects('backups.restore', { name: '../x' }, 'not_found', /backups\.list/);
     await Promise.all(Array.from({ length: 30 }, (_, i) => app.agent('items.add', { title: `N${i}` })));
+    await app.saved();
     assert.equal(titles(app.read()).length, 31);
     const { backups } = await app.agent('backups.list');
     const oldest = backups[backups.length - 1].name;
@@ -240,6 +282,7 @@ describe('agent access', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3
     const app = await new App(t, 'agent-fields', await backlog(chain, item('Text'))).start();
     const ids = Object.fromEntries((await app.agent('items.find')).items.map(it => [it.title, it.id]));
     const inFile = async title => {
+      await app.saved();
       let found;
       walkTree((await Parser.parse(app.read())).entries, it => { if (it.title === title) found = it; });
       return found;
@@ -284,6 +327,7 @@ describe('agent access', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3
 
   test('A8: archive, look, numbers, export and import', async t => {
     const app = await new App(t, 'agent-all', await backlog(item('One', { body: 'Some **text**', children: [item('Sub')] }), item('Two'))).start();
+    await app.hide(true);
     const rejects = (method, args, code, message) => assert.rejects(app.agent(method, args), e => e.code === code && message.test(e.message));
     const { archived: [{ id: old }] } = await app.agent('archive.add', { ids: [await id(app, 'One')] });
     const there = await app.agent('archive.get', { id: old });
@@ -339,6 +383,7 @@ describe('agent access', { concurrency: Number(process.env.E2E_CONCURRENCY) || 3
   test('A8: history, conflicts and another folder', async t => {
     const history = Array.from({ length: 250 }, (_, i) => ({ timestamp: new Date(Date.UTC(2026, 0, 1, 0, 0, 250 - i)).toISOString(), itemId: 'x', action: 'item_moved', details: `row ${i}` }));
     const app = await new App(t, 'agent-folder', { 'backlog.md': await Parser.serialize({ entries: [item('Old')], history }) }).start();
+    await app.hide(true);
     assert.deepEqual(await app.agent('data.compact_history'), { before: 250, after: 200 });
     const kept = (await Parser.parse(app.read())).history;
     assert.deepEqual([kept.length, kept[0].details], [200, 'row 0']);

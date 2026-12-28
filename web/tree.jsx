@@ -45,11 +45,13 @@ function StatusPopover({ value, style, onChange, onClose, anchorRect }) {
   );
 }
 
-// Detail popover shown after the mouse rests on a row for HOVER_PEEK_DELAY ms.
+// Detail popover shown after the mouse rests on a row for HOVER_PEEK_DELAY ms. It is the only
+// one there: what the mouse is on says its part in data-hint, which comes first in the popover.
+// The buttons at the end of a row have labels of their own (data-tip) and no popover.
 const HOVER_PEEK_DELAY = 1000;
 const DOUBLE_CLICK_DELAY = 250;
 
-function ItemPeek({ item, statusStyle, anchor }) {
+function ItemPeek({ item, statusStyle, anchor, hint }) {
   const ref = useRef(null);
   const [pos, setPos] = useState({ left: anchor.x, top: anchor.y, below: true });
 
@@ -74,6 +76,7 @@ function ItemPeek({ item, statusStyle, anchor }) {
 
   return (
     <div ref={ref} className={`peek ${pos.below ? "" : "peek-above"}`} style={{ left: pos.left, top: pos.top }} role="tooltip">
+      {hint && <div className="peek-hint">{hint}</div>}
       <div className="peek-head">
         <span className={`pri pri-${item.priority}`}>{item.priority === "P0" && <span className="p0-dot"/>}{item.priority}</span>
         <span className="peek-title">{item.title}</span>
@@ -110,10 +113,10 @@ function ItemPeek({ item, statusStyle, anchor }) {
 
 // Single tree row. `actions` never changes, so a row renders again only if its own data does.
 const ItemRow = React.memo(function ItemRow({ item, depth, expanded, hasChildren, statusStyle, actions,
-  level, canMoveUp, canMoveDown, dimmed, query, dropTarget, marked }) {
+  level, canMoveUp, canMoveDown, dimmed, query, drop, marked }) {
   const [statusOpen, setStatusOpen] = useState(false);
   const [priOpen, setPriOpen] = useState(false);
-  const [peek, setPeek] = useState(null); // { x, y } once the mouse has rested for HOVER_PEEK_DELAY
+  const [peek, setPeek] = useState(null); // { x, y, hint } once the mouse has rested for HOVER_PEEK_DELAY
   const peekTimer = useRef(null);
 
   const clearPeek = () => { clearTimeout(peekTimer.current); peekTimer.current = null; setPeek(null); };
@@ -123,7 +126,9 @@ const ItemRow = React.memo(function ItemRow({ item, depth, expanded, hasChildren
     const { clientX: x, clientY: y } = e;
     clearTimeout(peekTimer.current);
     setPeek(null);
-    peekTimer.current = setTimeout(() => setPeek({ x, y }), HOVER_PEEK_DELAY);
+    if (e.target.closest(".row-actions")) return;
+    const hint = e.target.closest("[data-hint]")?.dataset.hint;
+    peekTimer.current = setTimeout(() => setPeek({ x, y, hint }), HOVER_PEEK_DELAY);
   };
   // A click opens the item. It waits a moment, because a double click edits it.
   const clickTimer = useRef(null);
@@ -152,19 +157,19 @@ const ItemRow = React.memo(function ItemRow({ item, depth, expanded, hasChildren
 
   return (
     <div
-      className={`row level-${depth} ${dimmed ? "dimmed" : ""} ${isP0 ? "p0" : ""} ${dropTarget ? "drop-target" : ""} ${marked ? "marked" : ""}`}
+      className={`row level-${depth} ${dimmed ? "dimmed" : ""} ${isP0 ? "p0" : ""} ${drop ? "drop-" + drop : ""} ${marked ? "marked" : ""}`}
       data-id={item.id}
       draggable
       onDragStart={(e) => actions.dragStart(e, item)}
-      onDragOver={(e) => actions.dragOver(e, item)}
-      onDrop={(e) => actions.drop(e, item)}
+      onDragOver={(e) => actions.dragOver(e, item, hasChildren && !expanded)}
+      onDrop={(e) => actions.drop(e, item, expanded)}
       onDragEnd={actions.dragEnd}
       onMouseMove={onRowMouseMove}
       onMouseLeave={clearPeek}
       onMouseDown={clearPeek}
       onDragStartCapture={clearPeek}
     >
-      {peek && ReactDOM.createPortal(<ItemPeek item={item} statusStyle={statusStyle} anchor={peek}/>, document.body)}
+      {peek && ReactDOM.createPortal(<ItemPeek item={item} statusStyle={statusStyle} anchor={peek} hint={peek.hint}/>, document.body)}
       <span className="row-rail" style={{ width: depth * 18 }}/>
 
       <button
@@ -176,13 +181,14 @@ const ItemRow = React.memo(function ItemRow({ item, depth, expanded, hasChildren
         {hasChildren && <Icon name={expanded ? "chevron" : "chevronRight"} size={12}/>}
       </button>
 
-      <span className="drag-handle" title="Drag to reorder within priority"><Icon name="drag" size={14}/></span>
+      <span className="drag-handle" data-hint="Drag to the edge of a row to put the item next to it, to the middle to put it inside"><Icon name="drag" size={14}/></span>
 
       <span className="status-wrap">
         <button
           className="status-btn"
           onClick={() => setStatusOpen(v => !v)}
-          title={`${STATUS_BY_KEY[item.status].label} — click to change`}
+          data-hint={`${STATUS_BY_KEY[item.status].label} — click to change`}
+          aria-label={`${STATUS_BY_KEY[item.status].label} — click to change`}
         >
           <StatusIcon status={item.status} style={statusStyle} size={14}/>
         </button>
@@ -193,7 +199,7 @@ const ItemRow = React.memo(function ItemRow({ item, depth, expanded, hasChildren
       </span>
 
       <span className="pri-wrap">
-        <button className={`pri pri-${item.priority}`} onClick={() => setPriOpen(v => !v)} title="Change priority">
+        <button className={`pri pri-${item.priority}`} onClick={() => setPriOpen(v => !v)} data-hint={`${item.priority} — click to change`} aria-label="Change priority">
           {item.priority === "P0" && <span className="p0-dot"/>}
           {item.priority}
         </button>
@@ -211,11 +217,11 @@ const ItemRow = React.memo(function ItemRow({ item, depth, expanded, hasChildren
       </span>
 
       {item.notes?.length > 0 && (
-        <span className="note-mark" title={`${item.notes.length} note${item.notes.length > 1 ? "s" : ""}`}><Icon name="note" size={12}/>{item.notes.length}</span>
+        <span className="note-mark" data-hint={`${item.notes.length} note${item.notes.length > 1 ? "s" : ""}`}><Icon name="note" size={12}/>{item.notes.length}</span>
       )}
 
       {shouldShowProgress(item) && (
-        <ProgressGauge value={progressFor(item)} />
+        <ProgressGauge value={progressFor(item)} inRow/>
       )}
 
       {item.due && (
@@ -224,12 +230,12 @@ const ItemRow = React.memo(function ItemRow({ item, depth, expanded, hasChildren
 
       {item.tags?.length > 0 && (
         <span className="tags">
-          {item.tags.map(t => <span key={t} className="tag">#{t}</span>)}
+          {item.tags.map(t => <span key={t} className="tag" data-hint={`#${t}`}>#{shortTag(t)}</span>)}
         </span>
       )}
 
       {item.status === "blocked" && item.reason && (
-        <span className="reason" title={item.reason}>↳ {item.reason}</span>
+        <span className="reason" data-hint={item.reason}>↳ {item.reason}</span>
       )}
 
       <span className="row-spacer"/>
@@ -242,7 +248,7 @@ const ItemRow = React.memo(function ItemRow({ item, depth, expanded, hasChildren
           <svg width="14" height="14" viewBox="0 0 16 16"><polyline points="4,6 8,11 12,6" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg>
         </button>
         <span className="action-sep"/>
-        {level < 4 && (
+        {level < MAX_LEVELS && (
           <button className="icon-btn" onClick={() => actions.addChild(item.id)} data-tip="Add sub-item" aria-label="Add sub-item">
             <Icon name="addChild" size={14}/>
           </button>
@@ -258,18 +264,20 @@ const ItemRow = React.memo(function ItemRow({ item, depth, expanded, hasChildren
   );
 });
 
+const HOVER_OPEN_DELAY = 700; // ms
+
 // Rows rendered above and below the visible part, so that scrolling does not show gaps.
 const OVERSCAN = 12;
 
 // The visible rows of the tree. Only those on screen are in the DOM: the space of the
 // others is filled with empty blocks. This needs all rows to have the same height.
 // `shown` ({ ids, at }) marks these items and scrolls to the first.
-function BacklogTree({ rows, setExpanded, onOpen, onMutate, query, statusStyle, shown: target }) {
+function BacklogTree({ rows, setExpanded, onOpen, onMutate, query, statusStyle, shown: pointed }) {
   const treeRef = useRef(null);
   const [rowHeight, setRowHeight] = useState(39);
   const [range, setRange]         = useState([0, 60]); // first row, and the one after the last
   const [draggedId, setDraggedId] = useState(null);
-  const [dropTargetId, setDropTargetId] = useState(null);
+  const [target, setTarget]       = useState(null); // where the dragged item would go: { id, zone }
   const [focusedId, setFocusedId] = useState(null);
 
   const latest = useRef();
@@ -277,13 +285,25 @@ function BacklogTree({ rows, setExpanded, onOpen, onMutate, query, statusStyle, 
 
   const actions = useMemo(() => {
     const mutate = (name) => (...args) => latest.current.onMutate[name](...args);
-    const endDrag = () => { setDraggedId(null); setDropTargetId(null); };
+    const hover = { id: null, timer: null }; // a collapsed row opens when an item is held over it
+    const setHover = (id, open) => {
+      if (hover.id === id) return;
+      clearTimeout(hover.timer);
+      hover.id = id;
+      hover.timer = id && setTimeout(open, HOVER_OPEN_DELAY);
+    };
+    const endDrag = () => { setHover(null); setDraggedId(null); setTarget(null); };
+    const zoneOf = (e) => {
+      const { top, height } = e.currentTarget.getBoundingClientRect();
+      const at = (e.clientY - top) / height;
+      return at < 0.25 ? 'before' : at > 0.75 ? 'after' : 'inside';
+    };
     return {
       toggle:      (id, open) => latest.current.setExpanded(id, open),
       open:        (id) => latest.current.onOpen(id),
       setStatus:   mutate('setStatus'),
       setPriority: mutate('setPriority'),
-      move:        mutate('moveWithinPriority'),
+      move:        mutate('move'),
       addChild:    mutate('addChild'),
       edit:        mutate('editItem'),
       remove:      mutate('deleteItem'),
@@ -292,17 +312,20 @@ function BacklogTree({ rows, setExpanded, onOpen, onMutate, query, statusStyle, 
         e.dataTransfer.effectAllowed = "move";
         try { e.dataTransfer.setData("text/plain", item.id); } catch (_) {}
       },
-      dragOver: (e, item) => {
+      dragOver: (e, item, closed) => {
         const { draggedId } = latest.current;
-        if (!draggedId || draggedId === item.id) return;
+        if (!draggedId) return;
+        const zone = zoneOf(e);
+        setHover(closed && zone === 'inside' && draggedId !== item.id ? item.id : null, () => latest.current.setExpanded(item.id, true));
+        if (draggedId === item.id) { setTarget(null); return; }
         e.preventDefault();
         e.dataTransfer.dropEffect = "move";
-        setDropTargetId(item.id);
+        setTarget(t => t?.id === item.id && t.zone === zone ? t : { id: item.id, zone });
       },
-      drop: (e, item) => {
+      drop: (e, item, open) => {
         e.preventDefault();
         const { draggedId } = latest.current;
-        if (draggedId && draggedId !== item.id) latest.current.onMutate.reorder(draggedId, item.id);
+        if (draggedId && draggedId !== item.id) latest.current.onMutate.drop(draggedId, item.id, zoneOf(e), open);
         endDrag();
       },
       dragEnd: endDrag,
@@ -345,10 +368,10 @@ function BacklogTree({ rows, setExpanded, onOpen, onMutate, query, statusStyle, 
   // Scroll to the item to show. Its row can appear a moment later, when the filter has changed.
   const doneRef = useRef(0);
   React.useLayoutEffect(() => {
-    if (!target || doneRef.current === target.at || Date.now() - target.at > 1000) return;
-    const at = rows.findIndex(r => r.item.id === target.ids[0]);
+    if (!pointed || doneRef.current === pointed.at || Date.now() - pointed.at > 1000) return;
+    const at = rows.findIndex(r => r.item.id === pointed.ids[0]);
     if (at < 0) return;
-    doneRef.current = target.at;
+    doneRef.current = pointed.at;
     const tree = treeRef.current;
     const clip = tree.closest('.content-scroll').getBoundingClientRect();
     const top  = tree.getBoundingClientRect().top + at * rowHeight;
@@ -360,7 +383,7 @@ function BacklogTree({ rows, setExpanded, onOpen, onMutate, query, statusStyle, 
     place.scrollIntoView({ block: 'center' });
     place.remove();
     updateRange();
-  }, [target, rows]);
+  }, [pointed, rows]);
 
   // Rows that must stay even when scrolled away: the one with the focus and its
   // neighbours, so that Tab continues from there, and the one being dragged, because
@@ -384,7 +407,7 @@ function BacklogTree({ rows, setExpanded, onOpen, onMutate, query, statusStyle, 
     gap(i);
     next = i + 1;
     out.push(<ItemRow key={item.id} item={item} {...row} statusStyle={statusStyle} query={query} actions={actions}
-      marked={!!target?.ids.includes(item.id)} dropTarget={dropTargetId === item.id && draggedId !== item.id}/>);
+      marked={!!pointed?.ids.includes(item.id)} drop={target?.id === item.id ? target.zone : null}/>);
   }
   gap(rows.length);
 
